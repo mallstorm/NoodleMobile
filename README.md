@@ -94,3 +94,11 @@ GitHub Actions собирает проект непосредственно из
 ## Разработка
 
 Все дальнейшие изменения вносятся непосредственно в `app/`, `tools/`, `docs/` и остальные файлы `main`. Новые исправления должны быть обычными source-коммитами, а не overlays поверх ZIP.
+
+## Cinema Core
+
+В ветке `feature/category-engine` начато отдельное Android-приложение `:cinema`
+(`pro.noodle.cinema`) с нативным интерфейсом по Cinema v2 и общим контрактом
+адаптеров Kinobox/SeasonVar. Сборка: `./gradlew :cinema:assembleDebug`.
+Состояние реализации, автообнаружение, проверки и ограничения живых источников:
+[Cinema Core](docs/CINEMA_CORE.md).

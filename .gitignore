@@ -11,3 +11,5 @@ build-certification/
 *.keystore
 *.log
 .DS_Store
+
+.kotlin/

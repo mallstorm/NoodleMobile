@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "NoodleMobile"
 include(":app")
+include(":cinema")

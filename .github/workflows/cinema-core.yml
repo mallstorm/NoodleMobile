@@ -1,0 +1,36 @@
+name: Cinema Core
+on:
+  push:
+    branches: [feature/category-engine]
+    paths: ['cinema/**', '*gradle*', 'gradle/**', '.github/workflows/cinema-core.yml']
+  pull_request:
+    paths: ['cinema/**', '*gradle*', 'gradle/**', '.github/workflows/cinema-core.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cinema:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.5.1'
+      - run: gradle :cinema:testDebugUnitTest :cinema:lintDebug :cinema:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Noodle-Cinema-Core-debug
+          path: cinema/build/outputs/apk/debug/cinema-debug.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Cinema-Core-reports
+          path: |
+            cinema/build/reports/tests/
+            cinema/build/reports/lint-results-debug.html
