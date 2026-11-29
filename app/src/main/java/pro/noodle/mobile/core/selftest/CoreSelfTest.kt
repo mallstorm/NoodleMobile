@@ -17,10 +17,22 @@ data class Check(val name:String,val passed:Boolean,val detail:String="")
 data class SelfTestReport(val checks:List<Check>){ val passed get()=checks.all{it.passed} }
 
 object CoreSelfTest {
+    fun registryChecks(canonical: List<String>, runtime: List<String>): List<Check> {
+        val missing = canonical.toSet() - runtime.toSet()
+        val extra = runtime.toSet() - canonical.toSet()
+        val canonicalDuplicates = canonical.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        val runtimeDuplicates = runtime.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        return listOf(
+            Check("${canonical.size} canonical engines", canonical.isNotEmpty() && canonicalDuplicates.isEmpty() && missing.isEmpty(),
+                canonical.joinToString() + "; missing runtime: " + missing.joinToString() + "; duplicates: " + canonicalDuplicates.joinToString()),
+            Check("${runtime.size} runtime engines", runtime.isNotEmpty() && runtimeDuplicates.isEmpty() && extra.isEmpty(),
+                runtime.sorted().joinToString() + "; unexpected: " + extra.joinToString() + "; duplicates: " + runtimeDuplicates.joinToString())
+        )
+    }
+
     fun run(): SelfTestReport {
         val checks=mutableListOf<Check>()
-        checks += Check("15 canonical engines", EngineRegistry.knownEngineIds.size==15, EngineRegistry.knownEngineIds.joinToString())
-        checks += Check("15 runtime engines", RuntimeEngineRegistry.implementedIds.size==15, RuntimeEngineRegistry.implementedIds.sorted().joinToString())
+        checks += registryChecks(EngineRegistry.knownEngineIds, RuntimeEngineRegistry.registeredIds)
         val dep=EngineDependencies.validateRegistry(); checks += Check("Engine dependency graph",dep.success,dep.errorMessage)
         checks += Check("Legacy alias normalization",EngineRegistry.normalizeId("kvs")=="kvs_view")
         checks += Check("iframe requires generic_html5",EngineDependencies.validate("iframe_chain",listOf("generic_html5")).success)
