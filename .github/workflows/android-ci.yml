@@ -23,7 +23,7 @@ on:
       - ".github/workflows/android-ci.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-certify:
@@ -86,22 +86,6 @@ jobs:
           chmod +x gradlew tools/*.sh
           bash tools/ci-android-build.sh
 
-      - name: Publish timeout hotfix APKs
-        if: success() && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp app/build/outputs/apk/debug/app-debug.apk NoodleMobile-0.10.0-alpha10.1-debug.apk
-          cp app/build/outputs/apk/release/app-release-unsigned.apk NoodleMobile-0.10.0-alpha10.1-release-unsigned.apk
-          gh release create "timeout-hotfix-${GITHUB_RUN_ID}" \
-            NoodleMobile-0.10.0-alpha10.1-debug.apk \
-            NoodleMobile-0.10.0-alpha10.1-release-unsigned.apk \
-            build-certification/SHA256.txt \
-            --prerelease --title "NoodleMobile 0.10.0-alpha10.1 — timeout hotfix" \
-            --notes "Fix uncaught body-read timeouts in fetchBytes/fetchText and protect preview coroutines. Debug APK is installable; release APK is minified and unsigned because no release signing key is configured. Debug signing compatibility with previous installations is not guaranteed. Source: ${GITHUB_SHA}."
-
       # Artifact quota exhaustion must not turn a successfully compiled/certified Android build red.
       # The failed upload remains visible on the step while the build result stays authoritative.
       - name: Upload build diagnostics
@@ -124,13 +108,11 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: NoodleMobile-0.10.0-alpha10.1-TimeoutHotfix-API37
+          name: NoodleMobile-0.10.0-alpha10-MultiSourceHotfix2-API37
           if-no-files-found: error
           retention-days: 30
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/androidTest/**/*.apk
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/mapping/release/**
             build-certification/BUILD_RESULT.txt
             build-certification/SHA256.txt
