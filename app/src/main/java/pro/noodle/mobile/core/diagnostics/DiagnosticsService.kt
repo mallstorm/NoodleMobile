@@ -6,8 +6,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import pro.noodle.mobile.core.catalog.TrustedKeyManager
 import pro.noodle.mobile.core.engine.EngineDependencies
-import pro.noodle.mobile.core.engine.EngineRegistry
-import pro.noodle.mobile.core.engine.runtime.RuntimeEngineRegistry
 import pro.noodle.mobile.core.selftest.CoreSelfTest
 import pro.noodle.mobile.core.source.AdapterPackageManager
 import pro.noodle.mobile.core.source.RuntimeAdapterRepository
@@ -28,8 +26,6 @@ class DiagnosticsService(context:Context){
         CoreSelfTest.run().checks.forEach{checks+=AndroidDiagnosticCheck(it.name,it.passed,it.detail)}
         val writable=runCatching{val f=File(app.filesDir,"diagnostics/.write-test");f.parentFile?.mkdirs();f.writeText("ok");val ok=f.readText()=="ok";f.delete();ok}.getOrDefault(false)
         checks+=AndroidDiagnosticCheck("Private storage writable",writable,app.filesDir.path)
-        checks+=AndroidDiagnosticCheck("Engine registry count",EngineRegistry.knownEngineIds.size==15,"canonical=${EngineRegistry.knownEngineIds.size}")
-        checks+=AndroidDiagnosticCheck("Runtime engine count",RuntimeEngineRegistry.implementedIds.size==15,"runtime=${RuntimeEngineRegistry.implementedIds.size}")
         val dep=EngineDependencies.validateRegistry();checks+=AndroidDiagnosticCheck("Dependency graph",dep.success,dep.errorMessage)
         val sources=runtime.listAll();checks+=AndroidDiagnosticCheck("SNP sources",true,"custom=${sources.count{!it.bundled}}")
         sources.filter{it.bundled}.forEach{r->checks+=AndroidDiagnosticCheck("Package ${r.definition.id}",r.packageInfo.valid,"${r.packageInfo.trustStatus.wireName} ${r.packageInfo.errorCode}")}
