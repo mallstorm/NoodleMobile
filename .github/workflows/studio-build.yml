@@ -46,7 +46,10 @@ jobs:
         run: |
           set -euo pipefail
           ./gradlew --no-daemon :app:assembleRelease 2>&1 | tee build-certification/release-build.log
-          test -n "$(find app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          REL="$(find app/build/outputs/apk/release -name '*.apk' -print -quit)"
+          test -n "$REL"
+          APK_BADGING_OUT=build-certification/RELEASE_APK_BADGING.txt bash tools/verify-apk.sh "$REL"
+          "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --verbose --print-certs "$REL" | tee build-certification/RELEASE_SIGNATURE.txt
 
       - name: Live probe of bundled SNP and Studio auto-builder
         continue-on-error: true
@@ -69,20 +72,20 @@ jobs:
           REL=$(find app/build/outputs/apk/release -type f -name '*.apk' | head -1)
           test -f "$REL"
           sha256sum "$REL" > build-certification/RELEASE-SHA256.txt
-          TAG="v0.31.2-snpstudio-r${GITHUB_RUN_NUMBER}"
+          TAG="v0.31.3-snpstudio-r${GITHUB_RUN_NUMBER}"
           gh release create "$TAG" \
-            "$REL#NoodleMobile-v0.31.2-SNP-Studio-arm64.apk" \
+            "$REL#NoodleMobile-v0.31.3-SNP-Studio-arm64.apk" \
             "build-certification/RELEASE-SHA256.txt#SHA256.txt" \
             --target "$GITHUB_SHA" --prerelease \
-            --title "NoodleMobile 0.31.2 • SNP Studio • Run ${GITHUB_RUN_NUMBER}" \
-            --notes "Real-stream detection (probe + scoring), per-site stream learning with optional AI, thumbnail CDN fix, Referer for media and downloads, HLS to MP4 file download. CI validates builds and synthetic fixtures; live Android playback still requires device verification."
+            --title "NoodleMobile 0.31.3 • SNP Studio • Run ${GITHUB_RUN_NUMBER}" \
+            --notes "Fix uncaught socket timeouts during response-body reads in binary, page and AJAX requests; protect thumbnail coroutines; preserve cancellation and the existing release signing key. CI validates builds and synthetic fixtures; live Android playback still requires device verification."
 
       - name: Upload build outputs
         if: success()
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: NoodleMobile-0.31.2-SNP-Studio-arm64
+          name: NoodleMobile-0.31.3-SNP-Studio-arm64
           retention-days: 30
           path: |
             app/build/outputs/apk/release/*.apk

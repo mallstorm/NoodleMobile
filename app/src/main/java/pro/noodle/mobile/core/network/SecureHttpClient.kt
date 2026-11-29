@@ -1,5 +1,8 @@
 package pro.noodle.mobile.core.network
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -56,7 +59,9 @@ data class TextFetchResult(
  * Shared per-session HTTP boundary for search, resolver and Media3.
  * Cookies are isolated by sourceKey and exist only when the SNP explicitly allows them.
  */
-class SecureHttpClient {
+class SecureHttpClient internal constructor(private val baseClient: OkHttpClient) {
+    constructor() : this(OkHttpClient())
+
     companion object {
         /** Process-local, source-isolated cookie sessions shared by search/resolver/player/download. */
         private val cookieStores = ConcurrentHashMap<String, MemoryCookieJar>()
@@ -115,55 +120,62 @@ class SecureHttpClient {
     }
 
     private suspend fun fetchTextOnce(url: String, policy: NetworkPolicy, sourceKey: String): TextFetchResult = withContext(Dispatchers.IO) {
-        val client = clientFor(policy, sourceKey, followRedirects = false)
         var current = url
-        repeat(policy.maxRedirects + 1) { redirectNo ->
-            val decision = UrlPolicy.evaluateNavigation(current, allowHttp = policy.allowHttp, resolveDns = true)
-            if (!decision.allowed) return@withContext TextFetchResult(false, current, errorCode = decision.errorCode, errorMessage = decision.reason)
-            val host = runCatching { URI(current).host.orEmpty() }.getOrDefault("")
-            if (!hostAllowed(host, policy)) {
-                return@withContext TextFetchResult(false, current, errorCode = "URL_HOST_NOT_ALLOWED", errorMessage = "Хост $host не разрешён SNP-политикой.")
-            }
-            val request = Request.Builder().url(current)
-                .header("User-Agent", BuildIdentity.USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,application/vnd.apple.mpegurl,application/dash+xml,*/*;q=0.8")
-                .header("Accept-Language", BuildIdentity.ACCEPT_LANGUAGE)
-                .build()
-            val response = try { client.newCall(request).execute() } catch (e: Exception) {
-                return@withContext TextFetchResult(false, current, errorCode = "HTTP_IO_ERROR", errorMessage = e.message ?: e.javaClass.simpleName)
-            }
-            response.use { r ->
-                if (r.code in 300..399) {
-                    val location = r.header("Location").orEmpty()
-                    if (location.isBlank()) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_NO_LOCATION", errorMessage = "Redirect без Location.")
-                    if (redirectNo >= policy.maxRedirects) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_TOO_MANY_REDIRECTS", errorMessage = "Превышен лимит redirect.")
-                    val next = runCatching { URI(current).resolve(location).toString() }.getOrDefault("")
-                    if (next.isBlank()) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_INVALID", errorMessage = "Некорректный redirect URL.")
-                    if (UrlPolicy.isHttpsDowngrade(current, next) && !policy.allowHttp) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTPS_DOWNGRADE_BLOCKED", errorMessage = "HTTPS→HTTP redirect запрещён.")
-                    current = next
-                    return@repeat
+        try {
+            val client = clientFor(policy, sourceKey, followRedirects = false)
+            repeat(policy.maxRedirects + 1) { redirectNo ->
+                val decision = UrlPolicy.evaluateNavigation(current, allowHttp = policy.allowHttp, resolveDns = true)
+                if (!decision.allowed) return@withContext TextFetchResult(false, current, errorCode = decision.errorCode, errorMessage = decision.reason)
+                val host = runCatching { URI(current).host.orEmpty() }.getOrDefault("")
+                if (!hostAllowed(host, policy)) {
+                    return@withContext TextFetchResult(false, current, errorCode = "URL_HOST_NOT_ALLOWED", errorMessage = "Хост $host не разрешён SNP-политикой.")
                 }
-                val body = r.body ?: return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_EMPTY_BODY", errorMessage = "Пустой HTTP body.")
-                val declared = body.contentLength()
-                if (declared > policy.maxResponseBytes) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
-                val input = body.byteStream()
-                val out = ByteArrayOutputStream(minOf(policy.maxResponseBytes, 64 * 1024))
-                val buf = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > policy.maxResponseBytes) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
-                    out.write(buf, 0, n)
+                val request = Request.Builder().url(current)
+                    .header("User-Agent", BuildIdentity.USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,application/vnd.apple.mpegurl,application/dash+xml,*/*;q=0.8")
+                    .header("Accept-Language", BuildIdentity.ACCEPT_LANGUAGE)
+                    .build()
+                currentCoroutineContext().ensureActive()
+                val response = client.newCall(request).execute()
+                response.use { r ->
+                    if (r.code in 300..399) {
+                        val location = r.header("Location").orEmpty()
+                        if (location.isBlank()) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_NO_LOCATION", errorMessage = "Redirect без Location.")
+                        if (redirectNo >= policy.maxRedirects) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_TOO_MANY_REDIRECTS", errorMessage = "Превышен лимит redirect.")
+                        val next = runCatching { URI(current).resolve(location).toString() }.getOrDefault("")
+                        if (next.isBlank()) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_INVALID", errorMessage = "Некорректный redirect URL.")
+                        if (UrlPolicy.isHttpsDowngrade(current, next) && !policy.allowHttp) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTPS_DOWNGRADE_BLOCKED", errorMessage = "HTTPS→HTTP redirect запрещён.")
+                        current = next
+                        return@repeat
+                    }
+                    val body = r.body ?: return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_EMPTY_BODY", errorMessage = "Пустой HTTP body.")
+                    val declared = body.contentLength()
+                    if (declared > policy.maxResponseBytes) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
+                    val input = body.byteStream()
+                    val out = ByteArrayOutputStream(minOf(policy.maxResponseBytes, 64 * 1024))
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > policy.maxResponseBytes) return@withContext TextFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
+                        out.write(buf, 0, n)
+                    }
+                    val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    val text = out.toByteArray().toString(charset)
+                    if (!r.isSuccessful) return@withContext TextFetchResult(false, current, statusCode = r.code, contentType = body.contentType()?.toString().orEmpty(), text = text, errorCode = "HTTP_${r.code}", errorMessage = "HTTP ${r.code}")
+                    return@withContext TextFetchResult(true, current, r.code, body.contentType()?.toString().orEmpty(), text)
                 }
-                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-                val text = out.toByteArray().toString(charset)
-                if (!r.isSuccessful) return@withContext TextFetchResult(false, current, statusCode = r.code, contentType = body.contentType()?.toString().orEmpty(), text = text, errorCode = "HTTP_${r.code}", errorMessage = "HTTP ${r.code}")
-                return@withContext TextFetchResult(true, current, r.code, body.contentType()?.toString().orEmpty(), text)
             }
+            TextFetchResult(false, current, errorCode = "HTTP_REDIRECT_LOOP", errorMessage = "Redirect loop.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            TextFetchResult(false, current, errorCode = "HTTP_IO_ERROR", errorMessage = e.message ?: e.javaClass.simpleName)
         }
-        TextFetchResult(false, current, errorCode = "HTTP_REDIRECT_LOOP", errorMessage = "Redirect loop.")
     }
 
     /**
@@ -180,41 +192,47 @@ class SecureHttpClient {
         rawBody: String = "",
         contentType: String = "",
     ): TextFetchResult = withContext(Dispatchers.IO) {
-        val decision = UrlPolicy.evaluateNavigation(url, allowHttp = policy.allowHttp, resolveDns = true)
-        if (!decision.allowed) return@withContext TextFetchResult(false, url, errorCode = decision.errorCode, errorMessage = decision.reason)
-        val client = clientFor(policy, sourceKey, followRedirects = true, anyPublicHost = true)
-        val m = method.uppercase().let { if (it in setOf("GET", "POST", "HEAD")) it else "GET" }
-        val b = Request.Builder().url(url)
-            .header("User-Agent", BuildIdentity.USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,text/javascript,*/*;q=0.8")
-            .header("Accept-Language", BuildIdentity.ACCEPT_LANGUAGE)
-        headers.forEach { (k, v) -> if (k.isNotBlank() && !k.equals("host", true) && !k.equals("content-length", true)) b.header(k, v) }
-        when (m) {
-            "POST" -> {
-                val body = if (form.isNotEmpty()) FormBody.Builder().also { fb -> form.forEach { (k, v) -> fb.add(k, v) } }.build()
-                else rawBody.toRequestBody((contentType.ifBlank { "application/x-www-form-urlencoded; charset=UTF-8" }).toMediaTypeOrNull())
-                b.post(body)
+        try {
+            val decision = UrlPolicy.evaluateNavigation(url, allowHttp = policy.allowHttp, resolveDns = true)
+            if (!decision.allowed) return@withContext TextFetchResult(false, url, errorCode = decision.errorCode, errorMessage = decision.reason)
+            val client = clientFor(policy, sourceKey, followRedirects = true, anyPublicHost = true)
+            val m = method.uppercase().let { if (it in setOf("GET", "POST", "HEAD")) it else "GET" }
+            val b = Request.Builder().url(url)
+                .header("User-Agent", BuildIdentity.USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json,text/javascript,*/*;q=0.8")
+                .header("Accept-Language", BuildIdentity.ACCEPT_LANGUAGE)
+            headers.forEach { (k, v) -> if (k.isNotBlank() && !k.equals("host", true) && !k.equals("content-length", true)) b.header(k, v) }
+            when (m) {
+                "POST" -> {
+                    val body = if (form.isNotEmpty()) FormBody.Builder().also { fb -> form.forEach { (k, v) -> fb.add(k, v) } }.build()
+                    else rawBody.toRequestBody((contentType.ifBlank { "application/x-www-form-urlencoded; charset=UTF-8" }).toMediaTypeOrNull())
+                    b.post(body)
+                }
+                "HEAD" -> b.head()
+                else -> b.get()
             }
-            "HEAD" -> b.head()
-            else -> b.get()
-        }
-        val response = try { client.newCall(b.build()).execute() } catch (e: Exception) {
-            return@withContext TextFetchResult(false, url, errorCode = "HTTP_IO_ERROR", errorMessage = e.message ?: e.javaClass.simpleName)
-        }
-        response.use { r ->
-            val body = r.body
-            val limit = policy.maxResponseBytes
-            val bytes = if (body == null) ByteArray(0) else {
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8192)
-                val input = body.byteStream()
-                var total = 0
-                while (total < limit) { val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n); total += n }
-                out.toByteArray()
+            currentCoroutineContext().ensureActive()
+            val response = client.newCall(b.build()).execute()
+            response.use { r ->
+                val body = r.body
+                val limit = policy.maxResponseBytes
+                val bytes = if (body == null) ByteArray(0) else {
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    val input = body.byteStream()
+                    var total = 0
+                    while (total < limit) { currentCoroutineContext().ensureActive(); val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n); total += n }
+                    out.toByteArray()
+                }
+                val charset = body?.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                TextFetchResult(r.isSuccessful, r.request.url.toString(), r.code, body?.contentType()?.toString().orEmpty(), bytes.toString(charset),
+                    if (r.isSuccessful) "" else "HTTP_${r.code}", if (r.isSuccessful) "" else "HTTP ${r.code}")
             }
-            val charset = body?.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-            TextFetchResult(r.isSuccessful, r.request.url.toString(), r.code, body?.contentType()?.toString().orEmpty(), bytes.toString(charset),
-                if (r.isSuccessful) "" else "HTTP_${r.code}", if (r.isSuccessful) "" else "HTTP ${r.code}")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            TextFetchResult(false, url, errorCode = "HTTP_IO_ERROR", errorMessage = e.message ?: e.javaClass.simpleName)
         }
     }
 
@@ -225,53 +243,60 @@ class SecureHttpClient {
         accept: String = "application/zip,application/json,application/octet-stream,*/*;q=0.4",
         referer: String = "",
     ): BinaryFetchResult = withContext(Dispatchers.IO) {
-        val client = clientFor(policy, sourceKey, followRedirects = false)
         var current = url
-        repeat(policy.maxRedirects + 1) { redirectNo ->
-            val decision = UrlPolicy.evaluateNavigation(current, allowHttp = policy.allowHttp, resolveDns = true)
-            if (!decision.allowed) return@withContext BinaryFetchResult(false, current, errorCode = decision.errorCode, errorMessage = decision.reason)
-            val host = runCatching { URI(current).host.orEmpty() }.getOrDefault("")
-            if (!hostAllowed(host, policy)) return@withContext BinaryFetchResult(false, current, errorCode = "URL_HOST_NOT_ALLOWED", errorMessage = "Хост $host не разрешён SNP-политикой.")
-            val requestBuilder = Request.Builder().url(current)
-                .header("User-Agent", BuildIdentity.USER_AGENT)
-                .header("Accept", accept)
-                .header("Accept-Language", BuildIdentity.ACCEPT_LANGUAGE)
-            if (referer.isNotBlank()) requestBuilder.header("Referer", referer)
-            val request = requestBuilder.build()
-            val response = try { client.newCall(request).execute() } catch (e: Exception) {
-                return@withContext BinaryFetchResult(false, current, errorCode = "HTTP_IO_ERROR", errorMessage = e.message ?: e.javaClass.simpleName)
-            }
-            response.use { r ->
-                if (r.code in 300..399) {
-                    val location = r.header("Location").orEmpty()
-                    if (location.isBlank()) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_NO_LOCATION", errorMessage = "Redirect без Location.")
-                    if (redirectNo >= policy.maxRedirects) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_TOO_MANY_REDIRECTS", errorMessage = "Превышен лимит redirect.")
-                    val next = runCatching { URI(current).resolve(location).toString() }.getOrDefault("")
-                    if (next.isBlank()) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_INVALID", errorMessage = "Некорректный redirect URL.")
-                    if (UrlPolicy.isHttpsDowngrade(current, next) && !policy.allowHttp) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTPS_DOWNGRADE_BLOCKED", errorMessage = "HTTPS→HTTP redirect запрещён.")
-                    current = next
-                    return@repeat
+        try {
+            val client = clientFor(policy, sourceKey, followRedirects = false)
+            repeat(policy.maxRedirects + 1) { redirectNo ->
+                val decision = UrlPolicy.evaluateNavigation(current, allowHttp = policy.allowHttp, resolveDns = true)
+                if (!decision.allowed) return@withContext BinaryFetchResult(false, current, errorCode = decision.errorCode, errorMessage = decision.reason)
+                val host = runCatching { URI(current).host.orEmpty() }.getOrDefault("")
+                if (!hostAllowed(host, policy)) return@withContext BinaryFetchResult(false, current, errorCode = "URL_HOST_NOT_ALLOWED", errorMessage = "Хост $host не разрешён SNP-политикой.")
+                val requestBuilder = Request.Builder().url(current)
+                    .header("User-Agent", BuildIdentity.USER_AGENT)
+                    .header("Accept", accept)
+                    .header("Accept-Language", BuildIdentity.ACCEPT_LANGUAGE)
+                if (referer.isNotBlank()) requestBuilder.header("Referer", referer)
+                val request = requestBuilder.build()
+                currentCoroutineContext().ensureActive()
+                val response = client.newCall(request).execute()
+                response.use { r ->
+                    if (r.code in 300..399) {
+                        val location = r.header("Location").orEmpty()
+                        if (location.isBlank()) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_NO_LOCATION", errorMessage = "Redirect без Location.")
+                        if (redirectNo >= policy.maxRedirects) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_TOO_MANY_REDIRECTS", errorMessage = "Превышен лимит redirect.")
+                        val next = runCatching { URI(current).resolve(location).toString() }.getOrDefault("")
+                        if (next.isBlank()) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_REDIRECT_INVALID", errorMessage = "Некорректный redirect URL.")
+                        if (UrlPolicy.isHttpsDowngrade(current, next) && !policy.allowHttp) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTPS_DOWNGRADE_BLOCKED", errorMessage = "HTTPS→HTTP redirect запрещён.")
+                        current = next
+                        return@repeat
+                    }
+                    val body = r.body ?: return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_EMPTY_BODY", errorMessage = "Пустой HTTP body.")
+                    val declared = body.contentLength()
+                    if (declared > policy.maxResponseBytes) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
+                    val input = body.byteStream()
+                    val out = ByteArrayOutputStream(minOf(policy.maxResponseBytes, 64 * 1024))
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > policy.maxResponseBytes) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
+                        out.write(buf, 0, n)
+                    }
+                    val bytes = out.toByteArray()
+                    if (!r.isSuccessful) return@withContext BinaryFetchResult(false, current, r.code, body.contentType()?.toString().orEmpty(), bytes, "HTTP_${r.code}", "HTTP ${r.code}")
+                    return@withContext BinaryFetchResult(true, current, r.code, body.contentType()?.toString().orEmpty(), bytes)
                 }
-                val body = r.body ?: return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_EMPTY_BODY", errorMessage = "Пустой HTTP body.")
-                val declared = body.contentLength()
-                if (declared > policy.maxResponseBytes) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
-                val input = body.byteStream()
-                val out = ByteArrayOutputStream(minOf(policy.maxResponseBytes, 64 * 1024))
-                val buf = ByteArray(8192)
-                var total = 0
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    total += n
-                    if (total > policy.maxResponseBytes) return@withContext BinaryFetchResult(false, current, statusCode = r.code, errorCode = "HTTP_BODY_TOO_LARGE", errorMessage = "Ответ превышает лимит ${policy.maxResponseBytes} байт.")
-                    out.write(buf, 0, n)
-                }
-                val bytes = out.toByteArray()
-                if (!r.isSuccessful) return@withContext BinaryFetchResult(false, current, r.code, body.contentType()?.toString().orEmpty(), bytes, "HTTP_${r.code}", "HTTP ${r.code}")
-                return@withContext BinaryFetchResult(true, current, r.code, body.contentType()?.toString().orEmpty(), bytes)
             }
+            BinaryFetchResult(false, current, errorCode = "HTTP_REDIRECT_LOOP", errorMessage = "Redirect loop.")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            BinaryFetchResult(false, current, errorCode = "HTTP_IO_ERROR", errorMessage = e.message ?: e.javaClass.simpleName)
         }
-        BinaryFetchResult(false, current, errorCode = "HTTP_REDIRECT_LOOP", errorMessage = "Redirect loop.")
     }
 
     /**
@@ -290,7 +315,7 @@ class SecureHttpClient {
 
     private fun clientFor(policy: NetworkPolicy, sourceKey: String, followRedirects: Boolean, anyPublicHost: Boolean = false): OkHttpClient {
         val cookies = if (policy.allowCookies) cookieStores.getOrPut(sourceKey) { MemoryCookieJar() } else CookieJar.NO_COOKIES
-        return OkHttpClient.Builder()
+        return baseClient.newBuilder()
             .connectionPool(sharedConnectionPool)
             .followRedirects(followRedirects)
             .followSslRedirects(followRedirects)
