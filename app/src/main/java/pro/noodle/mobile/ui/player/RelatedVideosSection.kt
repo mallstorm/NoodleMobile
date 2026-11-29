@@ -178,7 +178,13 @@ private fun RelatedPreview(
     modifier: Modifier,
 ) {
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = video.thumbnailUrl) {
-        value = repository.loadThumbnail(video)
+        value = try {
+            repository.loadThumbnail(video)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
     Box(modifier) {
         if (bitmap != null) {

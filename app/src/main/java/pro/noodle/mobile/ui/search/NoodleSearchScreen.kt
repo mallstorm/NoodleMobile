@@ -570,7 +570,13 @@ private fun SearchListCard(video: VideoItem, vm: SearchViewModel) {
 @Composable
 private fun SearchPreview(video: VideoItem, vm: SearchViewModel, modifier: Modifier = Modifier) {
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = video.thumbnailUrl) {
-        value = vm.loadThumbnail(video)
+        value = try {
+            vm.loadThumbnail(video)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
     val source = sourceColor(video.sourceName)
     Box(modifier) {

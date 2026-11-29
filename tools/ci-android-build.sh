@@ -46,3 +46,12 @@ fi
 printf 'FIRST_TEST_APK=%s\nANDROID_TEST_APK=%s\n' "$APK" "$TEST_APK" | tee "$LOGDIR/BUILD_RESULT.txt"
 sha256sum "$APK" "$TEST_APK" | tee "$LOGDIR/SHA256.txt"
 echo "FIRST_TEST_APK_CERTIFICATION=PASS"
+
+run_phase 08-testReleaseUnitTest :app:testReleaseUnitTest
+run_phase 09-lintRelease :app:lintRelease
+run_phase 10-assembleRelease :app:assembleRelease
+RELEASE_APK="$(find app/build/outputs/apk/release -type f -name '*.apk' -print | sort | head -1)"
+[[ -n "$RELEASE_APK" && -f "$RELEASE_APK" ]]
+APK_BADGING_OUT="$LOGDIR/RELEASE_APK_BADGING.txt" "$ROOT/tools/verify-apk.sh" "$RELEASE_APK" "$AAPT2" | tee "$LOGDIR/11-verify-release-apk.log"
+printf 'RELEASE_APK=%s\n' "$RELEASE_APK" >> "$LOGDIR/BUILD_RESULT.txt"
+sha256sum "$RELEASE_APK" >> "$LOGDIR/SHA256.txt"
