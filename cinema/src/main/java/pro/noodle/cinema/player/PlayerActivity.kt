@@ -26,6 +26,7 @@ import kotlinx.coroutines.launch
 import pro.noodle.cinema.CinemaApp
 
 /** Plays direct MP4/HLS/DASH streams provided by adapters. Saves resume position, supports speed, tracks selection and PiP. */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private var contentId = 0L; private var season = 0; private var episode = 0
