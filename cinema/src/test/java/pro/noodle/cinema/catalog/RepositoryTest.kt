@@ -85,7 +85,7 @@ class RepositoryTest {
         repo.ingest(kb, listOf(kbItem("matrix-1999", "Матрица", 1999, orig = "The Matrix")))
         repo.ingest(sv, listOf(svItem("77-Matrix", "Матрица")))
         assertEquals(2, repo.catalog(CatalogFilter(), 1, 10).size) // no year known for the SV record yet
-        val detail = ContentDetails(svItem("77-Matrix", "Матрица", 1, 1999).copy(originalTitle = "The Matrix", genres = listOf("фантастика")), description = "Описание")
+        val detail = ContentDetails(svItem("77-Matrix", "Матрица", 1, 1999).copy(kind = ContentKind.MOVIE, originalTitle = "The Matrix", genres = listOf("фантастика")), description = "Описание")
         val cid = repo.ingestDetails(sv, detail)
         val after = repo.catalog(CatalogFilter(), 1, 10)
         assertEquals(1, after.size); assertEquals(cid, after[0].id)
@@ -102,7 +102,8 @@ class RepositoryTest {
         repo.ingest(kb, listOf(kbItem("matrix-1999", "Матрица", 1999, orig = "The Matrix")))
         val svId = repo.ingest(sv, listOf(svItem("77-Matrix", "Матрица")))[0]
         repo.toggleLibrary(svId, "favorite", true)
-        val cid = repo.ingestDetails(sv, ContentDetails(svItem("77-Matrix", "Матрица", 1, 1999).copy(originalTitle = "The Matrix")))
+        val cid = repo.ingestDetails(sv, ContentDetails(svItem("77-Matrix", "Матрица", 1, 1999).copy(kind = ContentKind.MOVIE, originalTitle = "The Matrix")))
+        assertEquals(2, repo.sourcesOf(cid).size)
         assertEquals(listOf(cid), db.user().libraryIds("favorite"))
         assertNotNull(repo.content(cid))
     }
@@ -134,7 +135,7 @@ class RepositoryTest {
         assertEquals(30, repo.catalog(CatalogFilter(yearFrom = 2000, yearTo = 2004), 1, 50).size)
         val f = repo.facets()
         assertEquals(listOf("Франция", "США"), f.countries.sortedByDescending { it.length }.take(2).sortedBy { if (it == "Франция") 0 else 1 })
-        assertTrue(f.hasRatings); assertEquals(listOf(kb), f.sources)
+        assertTrue(f.hasRatings); assertEquals(setOf(kb, sv), f.sources.toSet())
     }
 
     @Test fun disabledSourceHidesCatalogButNotLibraryContent() = runBlocking {
