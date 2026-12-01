@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,8 +36,8 @@ fun StudioScreen(vm: StudioVM, onClose: () -> Unit, onSaved: () -> Unit) {
         OutlinedTextField(s.task, vm::setTask, Modifier.fillMaxWidth(), label = { Text("Что должен делать адаптер") },
             placeholder = { Text("Каталог фильмов и сериалов, поиск, описание, прямой HLS/MP4-поток") }, minLines = 3, maxLines = 6, colors = tf)
         Text("Обработка", color = C.Text, fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            StudioAiProvider.entries.forEach { p -> FilterChip(s.provider == p, { vm.setProvider(p) }, label = { Text(p.title) }) }
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(StudioAiProvider.entries.toList()) { p -> FilterChip(s.provider == p, { vm.setProvider(p) }, label = { Text(p.title) }) }
         }
         if (s.provider != StudioAiProvider.LOCAL) {
             ElevatedCard(Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = C.Panel)) {

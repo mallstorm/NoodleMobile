@@ -17,7 +17,9 @@ import java.util.concurrent.TimeUnit
 enum class StudioAiProvider(val wireName: String, val title: String) {
     LOCAL("local", "Без AI"),
     KILO("kilo", "Kilo Code"),
-    CLINE("cline", "Cline");
+    CLINE("cline", "Cline"),
+    CHATGPT("chatgpt", "ChatGPT"),
+    GROK("grok", "Grok");
 
     companion object {
         fun fromWireName(value: String): StudioAiProvider =
@@ -56,7 +58,7 @@ data class StudioAiModel(
 /**
  * Small AI router for Adapter Studio. Authentication semantics are intentionally compatible
  * with the Kilo/Cline account flows used by OmniChat, but the HTTP client identifies itself
- * as Cinema Studio and keeps its own credentials in Android Keystore.
+ * as NoodleMobile and keeps its own credentials in Android Keystore.
  */
 class StudioAiRouter(context: Context) {
     private val app = context.applicationContext
@@ -70,6 +72,26 @@ class StudioAiRouter(context: Context) {
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
+
+    private val gpt = StudioChatGptClient()
+    private val grok = StudioGrokClient()
+    private var pendingGpt: StudioChatGptClient.Login? = null
+    private val grokDevices = java.util.concurrent.ConcurrentHashMap<String, StudioGrokClient.Device>()
+
+    private fun readGpt(): StudioChatGptClient.Creds? = StudioChatGptClient.Creds.fromJson(readSecret(KEY_GPT))
+    private fun saveGpt(c: StudioChatGptClient.Creds) = writeSecret(KEY_GPT, c.toJson())
+    private fun currentGpt(): StudioChatGptClient.Creds? {
+        val c = readGpt() ?: return null
+        if (!c.expiresSoon()) return c
+        return runCatching { gpt.refresh(c).also { saveGpt(it) } }.getOrElse { if (c.expiresAtMs > System.currentTimeMillis()) c else throw it }
+    }
+    private fun readGrok(): StudioGrokClient.Creds? = StudioGrokClient.Creds.fromJson(readSecret(KEY_GROK))
+    private fun saveGrok(c: StudioGrokClient.Creds) = writeSecret(KEY_GROK, c.toJson())
+    private fun currentGrok(): StudioGrokClient.Creds? {
+        val c = readGrok() ?: return null
+        if (!c.expiresSoon()) return c
+        return runCatching { grok.refresh(c).also { saveGrok(it) } }.getOrElse { if (c.expiresAtMs > System.currentTimeMillis()) c else throw it }
+    }
 
     fun selectedProvider(): StudioAiProvider =
         StudioAiProvider.fromWireName(prefs.getString(KEY_PROVIDER, StudioAiProvider.LOCAL.wireName).orEmpty())
@@ -99,6 +121,8 @@ class StudioAiRouter(context: Context) {
                 credentials?.email.orEmpty(),
             )
         }
+        StudioAiProvider.CHATGPT -> readGpt().let { StudioAiAccountStatus(provider, it != null, it?.email.orEmpty().ifBlank { it?.plan.orEmpty() }) }
+        StudioAiProvider.GROK -> readGrok().let { StudioAiAccountStatus(provider, it != null, it?.email.orEmpty()) }
     }
 
     fun disconnect(provider: StudioAiProvider) {
@@ -106,6 +130,8 @@ class StudioAiRouter(context: Context) {
             StudioAiProvider.LOCAL -> Unit
             StudioAiProvider.KILO -> prefs.edit().remove(KEY_KILO_TOKEN).remove(KEY_KILO_EMAIL).apply()
             StudioAiProvider.CLINE -> prefs.edit().remove(KEY_CLINE_CREDENTIALS).apply()
+            StudioAiProvider.CHATGPT -> { pendingGpt?.let { gpt.cancel(it) }; pendingGpt = null; prefs.edit().remove(KEY_GPT).apply() }
+            StudioAiProvider.GROK -> prefs.edit().remove(KEY_GROK).apply()
         }
     }
 
@@ -114,6 +140,16 @@ class StudioAiRouter(context: Context) {
             StudioAiProvider.LOCAL -> error("Локальный режим не требует авторизации")
             StudioAiProvider.KILO -> beginKiloLogin()
             StudioAiProvider.CLINE -> beginClineLogin()
+            StudioAiProvider.CHATGPT -> {
+                pendingGpt?.let { gpt.cancel(it) }
+                val hostId = prefs.getString(KEY_GPT_HOST, "").orEmpty().ifBlank { "urn:uuid:" + java.util.UUID.randomUUID().also { id -> prefs.edit().putString(KEY_GPT_HOST, "urn:uuid:$id").apply() } }
+                val l = gpt.begin(hostId); pendingGpt = l
+                StudioDeviceLogin(provider, "", "", l.authUrl, 300, 1)
+            }
+            StudioAiProvider.GROK -> {
+                val d = grok.begin(); grokDevices[d.deviceCode] = d
+                StudioDeviceLogin(provider, d.deviceCode, d.userCode, d.url, ((d.expiresAtMs - System.currentTimeMillis()) / 1000).toInt(), d.intervalSec.toInt())
+            }
         }
     }
 
@@ -122,6 +158,26 @@ class StudioAiRouter(context: Context) {
             StudioAiProvider.LOCAL -> StudioAiAccountStatus(StudioAiProvider.LOCAL, true, "Локальный анализ")
             StudioAiProvider.KILO -> awaitKiloLogin(login)
             StudioAiProvider.CLINE -> awaitClineLogin(login)
+            StudioAiProvider.CHATGPT -> {
+                val l = pendingGpt ?: error("Начните вход заново")
+                val c = gpt.await(l); pendingGpt = null
+                saveGpt(c)
+                StudioAiAccountStatus(StudioAiProvider.CHATGPT, true, c.email.ifBlank { c.plan })
+            }
+            StudioAiProvider.GROK -> {
+                val d = grokDevices[login.deviceCode] ?: error("Начните вход заново")
+                var found: StudioGrokClient.Creds? = null
+                var wait = d.intervalSec
+                while (found == null) {
+                    if (System.currentTimeMillis() >= d.expiresAtMs) error("Код xAI истёк — начните вход заново")
+                    delay(wait * 1000L)
+                    found = grok.poll(d)
+                    if (found == null) wait = (wait + 1).coerceAtMost(15)
+                }
+                grokDevices.remove(login.deviceCode)
+                saveGrok(found)
+                StudioAiAccountStatus(StudioAiProvider.GROK, true, found.email)
+            }
         }
     }
 
@@ -130,6 +186,8 @@ class StudioAiRouter(context: Context) {
             StudioAiProvider.LOCAL -> emptyList()
             StudioAiProvider.KILO -> kiloModelCatalog()
             StudioAiProvider.CLINE -> clineModelCatalog()
+            StudioAiProvider.CHATGPT -> gpt.models(currentGpt() ?: error("Войдите в ChatGPT")).map { simpleModel(it) }
+            StudioAiProvider.GROK -> grok.models(currentGrok() ?: error("Войдите в Grok")).map { simpleModel(it) }
         }
     }
 
@@ -142,12 +200,39 @@ class StudioAiRouter(context: Context) {
         systemPrompt: String,
         userPrompt: String,
     ): StudioAiReply = withContext(Dispatchers.IO) {
+        val reply = chat(
+            provider, model,
+            listOf("system" to systemPrompt, "user" to userPrompt),
+            maxTokens = 7000,
+        )
+        val adapterJson = extractJsonObject(reply.json)
+            ?: throw IllegalStateException("AI не вернул JSON-объект adapter.json")
+        StudioAiReply(adapterJson, reply.model)
+    }
+
+    /**
+     * Multi-turn chat over the provider's OpenAI-compatible gateway. Returns the raw assistant text
+     * (in [StudioAiReply.json]) so callers can implement their own protocol on top (agent loop).
+     */
+    suspend fun chat(
+        provider: StudioAiProvider,
+        model: String,
+        messages: List<Pair<String, String>>,
+        maxTokens: Int = 4000,
+        temperature: Double = 0.1,
+    ): StudioAiReply = withContext(Dispatchers.IO) {
         require(provider != StudioAiProvider.LOCAL) { "Для локального режима AI-вызов не требуется" }
         val chosen = model.trim().ifBlank {
             modelCatalog(provider).firstOrNull()?.id.orEmpty()
         }
         require(chosen.isNotBlank()) { "Не удалось выбрать AI-модель" }
 
+        if (provider == StudioAiProvider.CHATGPT || provider == StudioAiProvider.GROK) {
+            val text = if (provider == StudioAiProvider.CHATGPT) gpt.chat(currentGpt() ?: error("Войдите в ChatGPT"), chosen, messages)
+            else grok.chat(currentGrok() ?: error("Войдите в Grok"), chosen, messages)
+            if (text.isBlank()) throw IllegalStateException("${provider.title} вернул пустой ответ")
+            return@withContext StudioAiReply(text, chosen)
+        }
         val auth = when (provider) {
             StudioAiProvider.KILO -> readSecret(KEY_KILO_TOKEN).ifBlank {
                 error("Войдите в Kilo Code")
@@ -155,29 +240,26 @@ class StudioAiRouter(context: Context) {
             StudioAiProvider.CLINE -> currentCline()?.let { formatClineToken(it.accessToken) }.orEmpty().ifBlank {
                 error("Войдите в Cline")
             }
-            StudioAiProvider.LOCAL -> ""
+            else -> ""
         }
         val base = when (provider) {
             StudioAiProvider.KILO -> KILO_OPENAI_BASE
             StudioAiProvider.CLINE -> CLINE_OPENAI_BASE
-            StudioAiProvider.LOCAL -> error("Локальный режим")
+            else -> error("Локальный режим")
         }
+        val array = JSONArray()
+        messages.forEach { (role, content) -> array.put(JSONObject().put("role", role).put("content", content)) }
         val body = JSONObject()
             .put("model", chosen)
-            .put("temperature", 0.1)
+            .put("temperature", temperature)
             .put("stream", false)
-            .put("max_tokens", 7000)
-            .put(
-                "messages",
-                JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
-                    .put(JSONObject().put("role", "user").put("content", userPrompt)),
-            )
+            .put("max_tokens", maxTokens)
+            .put("messages", array)
         val builder = Request.Builder()
             .url("${base.trimEnd('/')}/chat/completions")
             .header("Authorization", "Bearer $auth")
             .header("Accept", "application/json")
-            .header("User-Agent", "NoodleCinema-Android")
+            .header("User-Agent", "NoodleMobile-Android")
             .header("X-Title", "NoodleMobile")
             .post(body.toString().toRequestBody(jsonType))
         if (provider == StudioAiProvider.CLINE) {
@@ -189,9 +271,7 @@ class StudioAiRouter(context: Context) {
         }
         val content = messageContent(response.json)
         if (content.isBlank()) throw IllegalStateException("${provider.title} вернул пустой ответ")
-        val adapterJson = extractJsonObject(content)
-            ?: throw IllegalStateException("AI не вернул JSON-объект adapter.json")
-        StudioAiReply(adapterJson, chosen)
+        StudioAiReply(content, chosen)
     }
 
     private fun beginKiloLogin(): StudioDeviceLogin {
@@ -332,7 +412,7 @@ class StudioAiRouter(context: Context) {
                 Request.Builder()
                     .url(KILO_GATEWAY_MODELS_URL)
                     .header("Accept", "application/json")
-                    .header("User-Agent", "NoodleCinema-Android")
+                    .header("User-Agent", "NoodleMobile-Android")
                     .get()
                     .build(),
             )
@@ -349,7 +429,7 @@ class StudioAiRouter(context: Context) {
                     .url("$KILO_OPENAI_BASE/models")
                     .header("Authorization", "Bearer $token")
                     .header("Accept", "application/json")
-                    .header("User-Agent", "NoodleCinema-Android")
+                    .header("User-Agent", "NoodleMobile-Android")
                     .get()
                     .build(),
             )
@@ -359,9 +439,9 @@ class StudioAiRouter(context: Context) {
             ?.json
             ?.let(::extractModelIds)
             .orEmpty()
-            .map(::simpleModel)
+            .map { simpleModel(it) }
 
-        val fallbackModels = KILO_FALLBACK_MODELS.map(::simpleModel)
+        val fallbackModels = KILO_FALLBACK_MODELS.map { simpleModel(it) }
         val merged = linkedMapOf<String, StudioAiModel>()
         (gatewayModels + legacyModels + fallbackModels).forEach { model ->
             if (model.id.isNotBlank() && model.id !in merged) merged[model.id] = model
@@ -446,7 +526,7 @@ class StudioAiRouter(context: Context) {
                 .url(url)
                 .header("Authorization", "Bearer $bearer")
                 .header("Accept", "application/json")
-                .header("User-Agent", "NoodleCinema-Android")
+                .header("User-Agent", "NoodleMobile-Android")
                 .header("X-CLIENT-TYPE", "noodlemobile")
                 .header("X-Title", "NoodleMobile")
                 .get()
@@ -609,11 +689,14 @@ class StudioAiRouter(context: Context) {
     )
 
     companion object {
-        private const val PREFS = "cinema_studio_ai"
+        private const val PREFS = "adapter_studio_ai"
         private const val KEY_PROVIDER = "provider"
         private const val KEY_KILO_TOKEN = "kilo_token"
         private const val KEY_KILO_EMAIL = "kilo_email"
         private const val KEY_CLINE_CREDENTIALS = "cline_credentials"
+        private const val KEY_GPT = "chatgpt_credentials"
+        private const val KEY_GPT_HOST = "chatgpt_host"
+        private const val KEY_GROK = "grok_credentials"
 
         private const val KILO_API_BASE = "https://api.kilo.ai"
         private const val KILO_OPENAI_BASE = "https://api.kilo.ai/api/openrouter"
