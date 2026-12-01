@@ -68,6 +68,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
         val c = (application as CinemaApp).container
         if (c.current.pictureInPicture && player?.isPlaying == true) enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build())
     }
