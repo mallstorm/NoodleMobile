@@ -1,0 +1,3 @@
+-keep class pro.noodle.cinema.data.** { *; }
+-dontwarn org.jsoup.**
+-dontwarn okhttp3.internal.platform.**
