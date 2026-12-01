@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -103,7 +104,7 @@ fun SourcesScreen(vm: SourcesVM) {
                             Text(a.name, color = C.Text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text("v${a.version} · контракт ${a.contractVersion} · ${if (a.builtIn) "встроенный" else "импортирован"}", color = C.Muted, fontSize = 12.sp)
                         }
-                        Switch(s?.enabled ?: false, { vm.toggle(a.id, it) }, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+                        Switch(s?.enabled ?: false, { vm.toggle(a.id, it) }, Modifier.scale(0.75f), colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
                     }
                     Text("Записей: ${s?.itemCount ?: 0}" + (s?.lastSyncAt?.let { " · обновлено ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))}" } ?: " · ещё не синхронизирован"), color = C.Muted, fontSize = 12.sp)
                     s?.lastError?.let { Text("Ошибка: $it", color = androidx.compose.ui.graphics.Color(0xFFFFB4A9), fontSize = 12.sp) }
@@ -185,9 +186,9 @@ private fun stateRu(s: String) = mapOf("QUEUED" to "В очереди", "RUNNING
 @Composable
 fun SettingsScreen(vm: SettingsVM) {
     val s by vm.settings.collectAsState(); val sources by vm.sources.collectAsState()
-    @Composable fun Sw(title: String, sub: String?, v: Boolean, f: (Boolean) -> Unit) = Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    @Composable fun Sw(title: String, sub: String?, v: Boolean, f: (Boolean) -> Unit) = Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) { Text(title, color = C.Text, fontSize = 15.sp); if (sub != null) Text(sub, color = C.Muted, fontSize = 12.sp) }
-        Switch(v, f, colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
+        Switch(v, f, Modifier.scale(0.75f), colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
     }
     LazyColumn(contentPadding = PaddingValues(12.dp)) {
         item {
@@ -196,7 +197,7 @@ fun SettingsScreen(vm: SettingsVM) {
             Sw("Фоновое обновление", "Периодическая синхронизация каталога", s.backgroundSync) { v -> vm.update { it.copy(backgroundSync = v) } }
             Sw("Только по Wi-Fi", "Фоновая синхронизация без мобильной сети", s.wifiOnlySync) { v -> vm.update { it.copy(wifiOnlySync = v) } }
             Text("Интервал обновления: ${s.syncIntervalHours} ч", color = C.Text, fontSize = 14.sp)
-            Slider(s.syncIntervalHours.toFloat(), { v -> vm.update { it.copy(syncIntervalHours = v.toInt()) } }, valueRange = 1f..24f, steps = 22, colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent))
+            Slider(s.syncIntervalHours.toFloat(), { v -> vm.update { it.copy(syncIntervalHours = v.toInt()) } }, valueRange = 1f..24f, modifier = Modifier.height(28.dp), colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Border))
             Sw("Загружать превью", "Постеры и баннеры (экономит трафик)", s.loadPreviews) { v -> vm.update { it.copy(loadPreviews = v) } }
             SectionHeader("Загрузки и воспроизведение")
             Sw("Загрузки только по Wi-Fi", null, s.wifiOnlyDownloads) { v -> vm.update { it.copy(wifiOnlyDownloads = v) } }

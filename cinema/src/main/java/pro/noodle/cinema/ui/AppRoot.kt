@@ -38,7 +38,8 @@ private val tabs = listOf(
 fun AppRoot(c: AppContainer) {
     val factory = remember { Factory(c) }
     val settings by c.settings.flow.collectAsState(initial = pro.noodle.cinema.settings.CinemaSettings())
-    CompositionLocalProvider(LocalPreviews provides settings.loadPreviews) {
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    CompositionLocalProvider(LocalPreviews provides settings.loadPreviews, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.8f, d.fontScale)) {
         CinemaTheme {
             val nav = rememberNavController()
             val entry by nav.currentBackStackEntryAsState()
@@ -76,15 +77,17 @@ fun AppRoot(c: AppContainer) {
 @Composable
 private fun TopBar(onSearch: () -> Unit, onRefresh: () -> Unit, onCalendar: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().background(C.TopGradient).statusBarsPadding().height(58.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Image(painterResource(R.drawable.logo_wide), "Noodle Mobile Pro", Modifier.weight(0.72f, fill = false).fillMaxWidth(0.72f).fillMaxHeight().padding(vertical = 2.dp), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
-        Spacer(Modifier.weight(1f))
-        IconButton(onSearch) { Icon(Icons.Filled.Search, "Поиск", tint = C.Text, modifier = Modifier.size(28.dp)) }
-        Box {
-            IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Меню", tint = C.Text) }
-            DropdownMenu(menu, { menu = false }, containerColor = C.Panel) {
-                DropdownMenuItem(text = { Text("Обновить каталог", color = C.Text) }, onClick = { menu = false; onRefresh() })
-                DropdownMenuItem(text = { Text("Календарь релизов", color = C.Text) }, onClick = { menu = false; onCalendar() })
+    Column(Modifier.fillMaxWidth().background(C.TopGradient).statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.logo_wide), "Noodle Mobile Pro", Modifier.fillMaxWidth(0.72f).fillMaxHeight(), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
+            Spacer(Modifier.weight(1f))
+            IconButton(onSearch, Modifier.size(40.dp)) { Icon(Icons.Filled.Search, "Поиск", tint = C.Text, modifier = Modifier.size(24.dp)) }
+            Box {
+                IconButton({ menu = true }, Modifier.size(40.dp)) { Icon(Icons.Filled.MoreVert, "Меню", tint = C.Text, modifier = Modifier.size(22.dp)) }
+                DropdownMenu(menu, { menu = false }, containerColor = C.Panel) {
+                    DropdownMenuItem(text = { Text("Обновить каталог", color = C.Text) }, onClick = { menu = false; onRefresh() })
+                    DropdownMenuItem(text = { Text("Календарь релизов", color = C.Text) }, onClick = { menu = false; onCalendar() })
+                }
             }
         }
     }
@@ -93,7 +96,7 @@ private fun TopBar(onSearch: () -> Unit, onRefresh: () -> Unit, onCalendar: () -
 @Composable
 private fun BottomBar(route: String?, go: (Tab) -> Unit) {
     val active = if (route == "details" || route == "calendar") null else route
-    Row(Modifier.fillMaxWidth().background(C.Nav).navigationBarsPadding().height(64.dp)) {
+    Row(Modifier.fillMaxWidth().background(C.Nav).navigationBarsPadding().height(56.dp)) {
         tabs.forEach { t ->
             val on = active == t.route
             Column(Modifier.weight(1f).fillMaxHeight().clickable { go(t) }.padding(top = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {

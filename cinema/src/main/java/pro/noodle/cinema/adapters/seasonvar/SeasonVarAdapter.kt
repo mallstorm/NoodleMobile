@@ -118,7 +118,7 @@ class SeasonVarAdapter(
             languages = setOf("ru"), contentKinds = setOf(ContentKind.SERIES),
             categorySchema = "seasonvar.flat.v1", pagination = PaginationSpec(pageSize = 24),
             refreshPolicy = RefreshPolicy(catalogTtlMin = 360, latestTtlMin = 15),
-            limits = NetworkLimits(minIntervalMs = 1200, maxParallel = 1, maxBodyBytes = 6_000_000),
+            limits = NetworkLimits(minIntervalMs = 1500, maxParallel = 1, timeoutSec = 55, maxBodyBytes = 24_000_000),
         )
     }
 }

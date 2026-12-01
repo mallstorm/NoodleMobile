@@ -62,7 +62,7 @@ class OkHttpFetcher(
     private val isOnline: () -> Boolean = { true },
 ) : HttpFetcher {
     private val client: OkHttpClient = base.newBuilder()
-        .readTimeout(limits.timeoutSec.toLong(), TimeUnit.SECONDS)
+        .readTimeout(limits.timeoutSec.toLong(), TimeUnit.SECONDS).callTimeout(limits.timeoutSec.toLong() + 25, TimeUnit.SECONDS)
         .addNetworkInterceptor { chain -> policy.check(chain.request().url); chain.proceed(chain.request()) }
         .build()
     private val parallel = Semaphore(limits.maxParallel)
