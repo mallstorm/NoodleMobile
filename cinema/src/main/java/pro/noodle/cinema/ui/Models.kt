@@ -46,7 +46,7 @@ class CatalogVM(val c: AppContainer) : ViewModel() {
     private var page = 1; private var end = false; private var job: Job? = null
     val pageSize = 24
 
-    fun setFilter(f: CatalogFilter) { filter = f; reload() }
+    fun applyFilter(f: CatalogFilter) { filter = f; reload() }
 
     fun reload() {
         job?.cancel(); page = 1; end = false

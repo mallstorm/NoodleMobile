@@ -26,7 +26,7 @@ private val sortTitles = mapOf(CatalogSort.POPULARITY to "Популярные",
 fun CatalogScreen(vm: CatalogVM, initialCategory: String?, onOpen: (Long) -> Unit) {
     LaunchedEffect(initialCategory) {
         val wanted = when (initialCategory) { "premieres", "popular" -> CatalogFilter(collection = initialCategory); null -> null; else -> CatalogFilter(categoryId = initialCategory) }
-        if (wanted != null) vm.setFilter(wanted) else if (vm.items.isEmpty()) vm.reload()
+        if (wanted != null) vm.applyFilter(wanted) else if (vm.items.isEmpty()) vm.reload()
     }
     val f = vm.filter; val facets = vm.facets
     val grid = rememberLazyGridState()
@@ -34,18 +34,18 @@ fun CatalogScreen(vm: CatalogVM, initialCategory: String?, onOpen: (Long) -> Uni
     LaunchedEffect(nearEnd, vm.items.size) { if (nearEnd) vm.loadMore() }
     Column(Modifier.fillMaxSize()) {
         LazyRow(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(horizontal = 8.dp)) {
-            item { Chip("Все", f.categoryId == null && f.collection == null) { vm.setFilter(f.copy(categoryId = null, collection = null)) } }
-            items(CategoryRegistry.GLOBAL, key = { it.id }) { c -> Chip(c.title, f.categoryId == c.id) { vm.setFilter(f.copy(categoryId = c.id, collection = null)) } }
+            item { Chip("Все", f.categoryId == null && f.collection == null) { vm.applyFilter(f.copy(categoryId = null, collection = null)) } }
+            items(CategoryRegistry.GLOBAL, key = { it.id }) { c -> Chip(c.title, f.categoryId == c.id) { vm.applyFilter(f.copy(categoryId = c.id, collection = null)) } }
             facets?.let { fc ->
-                if (fc.genres.isNotEmpty()) item { Menu("Жанр", f.genreId?.let { id -> fc.genres.firstOrNull { it.id == id }?.title }, fc.genres.map { it.id to it.title }) { vm.setFilter(f.copy(genreId = it)) } }
-                if (fc.years.isNotEmpty()) item { Menu("Год", f.year?.toString(), fc.years.map { it.toString() to it.toString() }) { vm.setFilter(f.copy(year = it?.toInt())) } }
-                if (fc.countries.isNotEmpty()) item { Menu("Страна", f.country, fc.countries.map { it to it }) { vm.setFilter(f.copy(country = it)) } }
-                if (fc.qualities.isNotEmpty()) item { Menu("Качество", f.quality, fc.qualities.map { it to it }) { vm.setFilter(f.copy(quality = it)) } }
-                if (fc.voiceovers.isNotEmpty()) item { Menu("Озвучка", f.voiceover, fc.voiceovers.map { it to it }) { vm.setFilter(f.copy(voiceover = it)) } }
-                if (fc.sources.size > 1) item { Menu("Источник", f.sourceId, fc.sources.map { it to it.substringAfterLast('.') }) { vm.setFilter(f.copy(sourceId = it)) } }
-                if (fc.hasRatings) item { Menu("Рейтинг", f.minRating?.let { "от ${it.toInt()}" }, listOf(5, 6, 7, 8).map { "$it.0" to "от $it" }) { vm.setFilter(f.copy(minRating = it?.toDouble())) } }
+                if (fc.genres.isNotEmpty()) item { Menu("Жанр", f.genreId?.let { id -> fc.genres.firstOrNull { it.id == id }?.title }, fc.genres.map { it.id to it.title }) { vm.applyFilter(f.copy(genreId = it)) } }
+                if (fc.years.isNotEmpty()) item { Menu("Год", f.year?.toString(), fc.years.map { it.toString() to it.toString() }) { vm.applyFilter(f.copy(year = it?.toInt())) } }
+                if (fc.countries.isNotEmpty()) item { Menu("Страна", f.country, fc.countries.map { it to it }) { vm.applyFilter(f.copy(country = it)) } }
+                if (fc.qualities.isNotEmpty()) item { Menu("Качество", f.quality, fc.qualities.map { it to it }) { vm.applyFilter(f.copy(quality = it)) } }
+                if (fc.voiceovers.isNotEmpty()) item { Menu("Озвучка", f.voiceover, fc.voiceovers.map { it to it }) { vm.applyFilter(f.copy(voiceover = it)) } }
+                if (fc.sources.size > 1) item { Menu("Источник", f.sourceId, fc.sources.map { it to it.substringAfterLast('.') }) { vm.applyFilter(f.copy(sourceId = it)) } }
+                if (fc.hasRatings) item { Menu("Рейтинг", f.minRating?.let { "от ${it.toInt()}" }, listOf(5, 6, 7, 8).map { "$it.0" to "от $it" }) { vm.applyFilter(f.copy(minRating = it?.toDouble())) } }
             }
-            item { Menu("Сортировка", sortTitles[f.sort], sortTitles.entries.map { it.key.name to it.value }, allowClear = false) { vm.setFilter(f.copy(sort = CatalogSort.valueOf(it ?: "POPULARITY"))) } }
+            item { Menu("Сортировка", sortTitles[f.sort], sortTitles.entries.map { it.key.name to it.value }, allowClear = false) { vm.applyFilter(f.copy(sort = CatalogSort.valueOf(it ?: "POPULARITY"))) } }
         }
         when (val s = vm.state) {
             is UiState.Content<*> -> LazyVerticalGrid(GridCells.Fixed(3), state = grid, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(8.dp),
