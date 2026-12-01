@@ -301,7 +301,7 @@ class CatalogRepository(val db: CinemaDatabase, private val clock: () -> Long = 
 
     fun collection(name: String, limit: Int): Flow<List<ContentEntity>> = content.rawFlow(SimpleSQLiteQuery(
         "SELECT c.* FROM (SELECT contentId, MIN(position) AS p FROM collection_entry WHERE collection = ? AND sourceId IN (SELECT adapterId FROM source WHERE enabled = 1) GROUP BY contentId) e " +
-            "JOIN content c ON c.id = e.contentId ORDER BY e.p LIMIT ?", arrayOf(name, limit)))
+            "JOIN content c ON c.id = e.contentId ORDER BY e.p LIMIT ?", arrayOf<Any>(name, limit)))
 
     fun latestReleases(limit: Int): Flow<List<ReleaseRow>> = series.latestFlow(limit)
 
