@@ -38,13 +38,14 @@ private val tabs = listOf(
 fun AppRoot(c: AppContainer) {
     val factory = remember { Factory(c) }
     val settings by c.settings.flow.collectAsState(initial = pro.noodle.cinema.settings.CinemaSettings())
+    pro.noodle.cinema.ui.theme.Themes.select(settings.theme)
     val d = androidx.compose.ui.platform.LocalDensity.current
     CompositionLocalProvider(LocalPreviews provides settings.loadPreviews, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.8f * settings.uiScalePercent / 100f, d.fontScale)) {
         CinemaTheme {
             val nav = rememberNavController()
             val entry by nav.currentBackStackEntryAsState()
             val route = entry?.destination?.route?.substringBefore('?')?.substringBefore('/')
-            val showBars = route != "search"
+            val showBars = route != "search" && route != "studio"
             Box(Modifier.fillMaxSize().background(C.AppGradient)) {
                 Scaffold(containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     topBar = { if (showBars) TopBar(onSearch = { nav.navigate("search") }, onRefresh = { pro.noodle.cinema.sync.SyncScheduler.syncNow(c.app) }, onCalendar = { nav.navigate("calendar") }) },
@@ -59,11 +60,12 @@ fun AppRoot(c: AppContainer) {
                         }
                         composable("details/{id}", arguments = listOf(navArgument("id") { type = NavType.LongType })) { e ->
                             val id = e.arguments!!.getLong("id")
-                            DetailsScreen(viewModel(key = "details$id", factory = DetailsVM.Factory(c, id)), { nav.popBackStack() }, {})
+                            DetailsScreen(viewModel(key = "details$id", factory = DetailsVM.Factory(c, id)), { nav.popBackStack() }, {}, { nav.navigate("details/$it") })
                         }
                         composable("search") { SearchScreen(viewModel(factory = factory), { nav.popBackStack() }) { nav.navigate("details/$it") } }
                         composable("calendar") { CalendarScreen(viewModel(factory = factory)) { nav.navigate("details/$it") } }
-                        composable("sources") { SourcesScreen(viewModel(factory = factory)) }
+                        composable("sources") { SourcesScreen(viewModel(factory = factory)) { nav.navigate("studio") } }
+                        composable("studio") { pro.noodle.cinema.studio.StudioScreen(viewModel(factory = factory), { nav.popBackStack() }, { nav.popBackStack() }) }
                         composable("downloads") { DownloadsScreen(viewModel(factory = factory)) }
                         composable("library") { LibraryScreen(viewModel(factory = factory)) { nav.navigate("details/$it") } }
                         composable("settings") { SettingsScreen(viewModel(factory = factory)) }
@@ -79,7 +81,7 @@ private fun TopBar(onSearch: () -> Unit, onRefresh: () -> Unit, onCalendar: () -
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(C.TopGradient).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.logo_wide), "Noodle Mobile Pro", Modifier.fillMaxWidth(0.72f).fillMaxHeight(), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
+            Image(painterResource(R.drawable.logo_wide), "Noodle Mobile Pro", Modifier.fillMaxWidth(0.54f).fillMaxHeight(), contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
             Spacer(Modifier.weight(1f))
             IconButton(onSearch, Modifier.size(40.dp)) { Icon(Icons.Filled.Search, "Поиск", tint = C.Text, modifier = Modifier.size(24.dp)) }
             Box {

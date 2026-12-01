@@ -19,7 +19,9 @@ class DownloadManager(
 ) {
     private val dao = db.user()
     private val jobs = ConcurrentHashMap<Long, Job>()
-    private val gate = Semaphore2(2)
+    private val gate = Gate(2)
+    /** 1..3 simultaneous downloads (setting "Параллельные загрузки"). */
+    var maxParallel: Int get() = gate.limit; set(v) { gate.limit = v.coerceIn(1, 3) }
 
     suspend fun enqueue(contentId: Long?, title: String, url: String, allowedDomains: Set<String>, quality: String?): Long {
         val u = url.toHttpUrlOrNull() ?: error("Некорректная ссылка")
@@ -96,4 +98,10 @@ class DownloadManager(
     }
 }
 
-private class Semaphore2(n: Int) { private val s = kotlinx.coroutines.sync.Semaphore(n); suspend fun <T> with(b: suspend () -> T): T = s.acquire().let { try { b() } finally { s.release() } } }
+private class Gate(@Volatile var limit: Int) {
+    private val running = java.util.concurrent.atomic.AtomicInteger(0)
+    suspend fun <T> with(b: suspend () -> T): T {
+        while (true) { val r = running.get(); if (r < limit && running.compareAndSet(r, r + 1)) break; delay(250) }
+        try { return b() } finally { running.decrementAndGet() }
+    }
+}

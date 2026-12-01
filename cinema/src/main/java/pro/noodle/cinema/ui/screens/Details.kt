@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import pro.noodle.cinema.AppContainer
 import pro.noodle.cinema.adapters.contract.*
 import pro.noodle.cinema.data.*
+import pro.noodle.cinema.catalog.repository.CatalogFilter
 import pro.noodle.cinema.player.PlayerActivity
 import pro.noodle.cinema.ui.common.*
 import pro.noodle.cinema.ui.theme.C
@@ -42,6 +43,7 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
     var sources by mutableStateOf<List<SourceContentEntity>>(emptyList())
     var genres by mutableStateOf<List<String>>(emptyList()); var voiceovers by mutableStateOf<List<String>>(emptyList())
     var message by mutableStateOf<String?>(null)
+    var related by mutableStateOf<List<ContentEntity>>(emptyList())
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val episodes = snapshotFlow { season }.flatMapLatest { s -> if (s == null) flowOf(emptyList()) else c.repo.episodes(id, s) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -58,6 +60,9 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
     private suspend fun reloadLocal() {
         sources = c.repo.sourcesOf(id); genres = c.repo.genresOf(id).map { it.title }; voiceovers = c.repo.voiceoversOf(id)
         if (season == null) season = c.db.series().seasonsNow(id).firstOrNull()?.number
+        if (related.isEmpty()) c.repo.genresOf(id).firstOrNull()?.let { g ->
+            related = runCatching { c.repo.catalog(CatalogFilter(genreId = g.id, kind = content.value?.kind), 1, 13) }.getOrDefault(emptyList()).filter { it.id != id }.take(12)
+        }
     }
 
     fun toggle(list: String) = viewModelScope.launch { c.repo.toggleLibrary(id, list, list !in lists.value) }
@@ -96,7 +101,7 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
 }
 
 @Composable
-fun DetailsScreen(vm: DetailsVM, onBack: () -> Unit, onOpenSource: () -> Unit) {
+fun DetailsScreen(vm: DetailsVM, onBack: () -> Unit, onOpenSource: () -> Unit, onOpenRelated: (Long) -> Unit = {}) {
     val context = LocalContext.current
     val c by vm.content.collectAsState(); val seasons by vm.seasons.collectAsState(); val eps by vm.episodes.collectAsState()
     val lists by vm.lists.collectAsState(); val prog by vm.progress.collectAsState()
@@ -166,6 +171,16 @@ fun DetailsScreen(vm: DetailsVM, onBack: () -> Unit, onOpenSource: () -> Unit) {
             }
         }
         if (vm.voiceovers.isNotEmpty()) item { SectionHeader("Озвучки"); Text(vm.voiceovers.joinToString(", "), color = C.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 12.dp)) }
+        if (vm.related.isNotEmpty()) {
+            val cols = vm.c.current.relatedVideosColumns.coerceIn(1, 2)
+            item { SectionHeader("Похожие") }
+            items(vm.related.chunked(cols)) { row ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { r -> PosterCard(r, Modifier.weight(1f)) { onOpenRelated(r.id) } }
+                    repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
         item {
             SectionHeader("Доступно в источниках")
             Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

@@ -25,8 +25,11 @@ class AdapterRegistry(
     private val dao = db.sources()
     val builtInIds = setOf(KinoboxAdapter.MANIFEST.id, SeasonVarAdapter.MANIFEST.id)
 
+    val robots = pro.noodle.cinema.core.net.RobotsChecker(client)
+
+    /** Imported (declarative) adapters additionally honour robots.txt of their site. */
     fun fetcher(m: CinemaAdapterManifest): HttpFetcher = fetcherFactory?.invoke(m)
-        ?: OkHttpFetcher(client, HostPolicy(m.domains), m.limits, isOnline = isOnline)
+        ?: OkHttpFetcher(client, HostPolicy(m.domains), m.limits, isOnline = isOnline).let { f -> if (m.builtIn) f else pro.noodle.cinema.core.net.RobotsAwareFetcher(f, robots) }
 
     suspend fun load() {
         register(KinoboxAdapter(fetcher(KinoboxAdapter.MANIFEST)))
@@ -50,6 +53,8 @@ class AdapterRegistry(
         .put("domains", org.json.JSONArray(m.domains.toList())).put("capabilities", org.json.JSONArray(m.capabilities.map { it.name })).toString()
 
     fun get(id: String): CinemaAdapter? = live[id]
+    /** Raw SNP JSON of an imported adapter (null for built-ins). */
+    suspend fun rawPackage(id: String): String? = dao.adapter(id)?.takeIf { !it.builtIn }?.manifestJson
     fun all(): List<CinemaAdapter> = live.values.sortedBy { it.manifest.name }
 
     suspend fun enabled(): List<CinemaAdapter> {

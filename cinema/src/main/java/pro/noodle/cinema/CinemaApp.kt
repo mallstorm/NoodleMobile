@@ -62,11 +62,11 @@ class AppContainer(val app: Application) {
 
     fun start() = scope.launch {
         repo.bootstrap(); registry.load()
-        settings.flow.first().also { current = it; repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it) }
+        settings.flow.first().also { current = it; repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it); downloads.maxParallel = it.parallelDownloads; pro.noodle.cinema.monitor.MaintenanceScheduler.apply(app, it) }
         ready = true
         downloads.restore { emptySet() }
         if (db.content().count() == 0) SyncScheduler.syncNow(app, initial = true)
-        settings.flow.collect { current = it; repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it) }
+        settings.flow.collect { current = it; repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it); downloads.maxParallel = it.parallelDownloads; pro.noodle.cinema.monitor.MaintenanceScheduler.apply(app, it) }
     }
 }
 
@@ -76,6 +76,7 @@ class CinemaApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        pro.noodle.cinema.monitor.Notifier.ensureChannels(this)
         container.start()
     }
 }

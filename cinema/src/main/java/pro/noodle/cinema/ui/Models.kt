@@ -22,7 +22,7 @@ class Factory(private val c: AppContainer) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
         HomeVM::class.java -> HomeVM(c); CatalogVM::class.java -> CatalogVM(c); SearchVM::class.java -> SearchVM(c)
-        SourcesVM::class.java -> SourcesVM(c); LibraryVM::class.java -> LibraryVM(c); SettingsVM::class.java -> SettingsVM(c)
+        SourcesVM::class.java -> SourcesVM(c); LibraryVM::class.java -> LibraryVM(c); SettingsVM::class.java -> SettingsVM(c); pro.noodle.cinema.studio.StudioVM::class.java -> pro.noodle.cinema.studio.StudioVM(c)
         CalendarVM::class.java -> CalendarVM(c); DownloadsVM::class.java -> DownloadsVM(c)
         else -> error("unknown VM")
     } as T
@@ -118,6 +118,14 @@ class SourcesVM(val c: AppContainer) : ViewModel() {
         val r = c.sync.syncSource(id, SyncMode.INITIAL)
         message = if (r.ok) "Обновлено: ${r.items} записей" else "Ошибки: " + r.errors.joinToString("; ")
     }
+    fun follow(id: String, on: Boolean) = viewModelScope.launch { c.settings.update { it.copy(followedSources = if (on) it.followedSources + id else it.followedSources - id) } }
+    val followed = c.settings.flow.map { it.followedSources }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+    fun diagnose(id: String) = launchBusy(id) {
+        val store = pro.noodle.cinema.monitor.MonitorStore(c.app)
+        val f = pro.noodle.cinema.monitor.SiteFingerprintMonitor(c.registry, store).checkOne(id)
+        val b = pro.noodle.cinema.monitor.AdapterBreakageMonitor(c.registry, store, null).checkOne(id)
+        message = "Структура: ${f.status.wire} (${f.message}). Работоспособность: ${b.status.name.lowercase()} (${b.message})"
+    }
     fun remove(id: String) = viewModelScope.launch { message = if (c.registry.remove(id)) "Адаптер удалён" else "Встроенный адаптер удалить нельзя" }
     fun showCategories(id: String) = viewModelScope.launch { categories = id to c.db.sources().sourceCategories(id) }
     fun import(context: Context, uri: android.net.Uri) = viewModelScope.launch(Dispatchers.IO) {
@@ -161,6 +169,14 @@ class SettingsVM(val c: AppContainer) : ViewModel() {
     val sources = c.db.sources().sources().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     var message by androidx.compose.runtime.mutableStateOf<String?>(null)
     fun update(f: (CinemaSettings) -> CinemaSettings) = viewModelScope.launch { c.settings.update(f) }
+    fun setLock(mode: String, secret: String = "") = viewModelScope.launch {
+        when (mode) {
+            "pin", "pattern" -> { val salt = pro.noodle.cinema.security.AppLockCrypto.newSalt(); c.settings.update { it.copy(lockMode = mode, lockSalt = salt, lockHash = pro.noodle.cinema.security.AppLockCrypto.hash(secret, salt)) } }
+            "biometric" -> c.settings.update { it.copy(lockMode = "biometric", lockSalt = "", lockHash = "") }
+            else -> c.settings.update { it.copy(lockMode = "none", lockSalt = "", lockHash = "") }
+        }
+    }
+    fun maintenanceNow() { pro.noodle.cinema.monitor.MaintenanceScheduler.runNow(c.app); message = "Проверка источников запущена в фоне" }
     fun clearHistory() = viewModelScope.launch { c.db.user().clearHistory(); c.db.user().clearSearches(); message = "История очищена" }
     fun clearHttpCache() = viewModelScope.launch(Dispatchers.IO) { runCatching { c.http.cache?.evictAll() }; message = "Кэш сетевых ответов очищен" }
 }
