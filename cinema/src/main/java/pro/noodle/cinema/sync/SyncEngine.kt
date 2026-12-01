@@ -43,7 +43,7 @@ class SyncEngine(
                 val targets = cats.map { it.categoryId }.ifEmpty { listOf<String?>(null) }
                 for (cat in targets) for (p in 1..mode.pagesPerCategory) {
                     var next = false
-                    step("browse", a.browse(CatalogRequest(page = p, pageSize = a.manifest.pagination.pageSize, categoryId = cat as String?))) {
+                    step("browse", a.browse(CatalogRequest(page = p, pageSize = a.manifest.pagination.pageSize, categoryId = cat))) {
                         repo.ingest(id, it.items); items += it.items.size; next = it.hasNext
                     }
                     if (!next) break

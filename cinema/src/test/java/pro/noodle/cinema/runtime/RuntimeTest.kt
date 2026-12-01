@@ -24,7 +24,7 @@ import pro.noodle.cinema.sync.SyncMode
 
 private const val SNP = """{"schema":"noodle.snp/1","id":"demo.site","name":"Demo","version":"1.0.0","contractVersion":"1.0",
 "homepage":"https://films.example/","domains":["films.example"],"languages":["ru"],
-"list":{"url":"https://films.example/catalog?page={page}","item":".card","link":"a","title":".t","poster":"img","yearRegex":"(19|20)\\d\\d","next":"a.next"},
+"list":{"url":"https://films.example/catalog?page={page}","item":".card","link":"a","title":".t","poster":"img","yearRegex":"((?:19|20)\\d\\d)","next":"a.next"},
 "search":{"url":"https://films.example/s?q={q}","item":".card","link":"a","title":".t"},
 "detail":{"description":".desc"}}"""
 
