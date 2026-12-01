@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.RawQuery
+import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import androidx.sqlite.db.SupportSQLiteQuery
@@ -53,6 +54,13 @@ interface SourceDao {
     @Query("SELECT * FROM adapter ORDER BY builtIn DESC, name") suspend fun adaptersNow(): List<AdapterEntity>
     @Query("SELECT * FROM adapter WHERE id = :id") suspend fun adapter(id: String): AdapterEntity?
     @Query("DELETE FROM adapter WHERE id = :id AND builtIn = 0") suspend fun deleteImported(id: String): Int
+    @Query("DELETE FROM source_content WHERE sourceId = :id") suspend fun deleteSourceContents(id: String)
+    @Query("DELETE FROM source WHERE adapterId = :id") suspend fun deleteSource(id: String)
+    @Query("DELETE FROM source_category WHERE sourceId = :id") suspend fun deleteSourceCategories(id: String)
+    @Query("DELETE FROM collection_entry WHERE sourceId = :id") suspend fun deleteCollections(id: String)
+    @Transaction suspend fun disableAndForget(id: String) {
+        deleteSourceContents(id); deleteSourceCategories(id); deleteCollections(id); deleteSource(id)
+    }
     @Query("UPDATE adapter SET healthOk = :ok, healthMessage = :msg, healthAt = :at WHERE id = :id")
     suspend fun setHealth(id: String, ok: Boolean, msg: String, at: Long)
 

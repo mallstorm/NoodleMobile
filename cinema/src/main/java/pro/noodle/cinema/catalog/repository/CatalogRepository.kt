@@ -39,6 +39,9 @@ data class FilterFacets(
 
 /** Unified catalog: ingestion with classification and de-duplication, and all catalog queries. */
 class CatalogRepository(val db: CinemaDatabase, private val clock: () -> Long = System::currentTimeMillis) {
+    /** Setting "auto-categorization": when off, only categories confirmed by the source are used. */
+    @Volatile var autoClassify: Boolean = true
+
     private val content = db.content()
     private val src = db.sources()
     private val tax = db.taxonomy()
@@ -145,6 +148,7 @@ class CatalogRepository(val db: CinemaDatabase, private val clock: () -> Long = 
     }
 
     private suspend fun classify(cid: Long, i: SourceItem, description: String?, seasons: Int?, confirmed: Set<String>) {
+        if (!autoClassify) return
         val results = RuleClassifier.classify(ClassifierInput(
             kind = i.kind, title = i.title, originalTitle = i.originalTitle, description = description,
             genres = (i.genres + tax.genresOf(cid).map { it.title }).distinct(),
@@ -300,6 +304,10 @@ class CatalogRepository(val db: CinemaDatabase, private val clock: () -> Long = 
     }
 
     fun collection(name: String, limit: Int): Flow<List<ContentEntity>> = content.rawFlow(SimpleSQLiteQuery(
+        "SELECT c.* FROM (SELECT contentId, MIN(position) AS p FROM collection_entry WHERE collection = ? AND sourceId IN (SELECT adapterId FROM source WHERE enabled = 1) GROUP BY contentId) e " +
+            "JOIN content c ON c.id = e.contentId ORDER BY e.p LIMIT ?", arrayOf<Any>(name, limit)))
+
+    suspend fun collectionNow(name: String, limit: Int): List<ContentEntity> = content.raw(SimpleSQLiteQuery(
         "SELECT c.* FROM (SELECT contentId, MIN(position) AS p FROM collection_entry WHERE collection = ? AND sourceId IN (SELECT adapterId FROM source WHERE enabled = 1) GROUP BY contentId) e " +
             "JOIN content c ON c.id = e.contentId ORDER BY e.p LIMIT ?", arrayOf<Any>(name, limit)))
 
