@@ -117,18 +117,19 @@ class OkHttpFetcher(
                 val retry = r.header("Retry-After")?.toLongOrNull()
                 if (r.code !in 200..299) return@use Raw(r.request.url.toString(), r.code, ct, "", retry)
                 if (ct != null && ct !in ALLOWED_MIME) throw AdapterException(AdapterError.ParseError("Неподдерживаемый MIME: $ct"))
-                val declared = r.body.contentLength()
+                val body = r.body ?: throw AdapterException(AdapterError.ParseError("Пустой ответ"))
+                val declared = body.contentLength()
                 if (declared > limits.maxBodyBytes) throw AdapterException(AdapterError.ParseError("Ответ слишком большой: $declared"))
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)
-                r.body.byteStream().use { s ->
+                body.byteStream().use { s ->
                     while (true) {
                         val n = s.read(buf); if (n < 0) break
                         out.write(buf, 0, n)
                         if (out.size() > limits.maxBodyBytes) throw AdapterException(AdapterError.ParseError("Ответ превышает лимит ${limits.maxBodyBytes} байт"))
                     }
                 }
-                val charset = r.body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                val charset = body.contentType()?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
                 Raw(r.request.url.toString(), r.code, ct, out.toString(charset.name()), retry)
             }
         }
