@@ -1,0 +1,18 @@
+name: Cinema Source Probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/category-engine]
+    paths: ['ci/cinema/**', '.github/workflows/cinema-source-probe.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: mkdir -p out && python3 ci/cinema/source_probe.py out/probe.json | tee out/probe.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: cinema-source-probe, path: out/, retention-days: 7 }
