@@ -33,6 +33,9 @@ interface ContentDao {
     @Query("SELECT * FROM content WHERE (normOriginal = :n OR normTitle = :n) AND year = :y AND kind = :kind AND id != :except LIMIT 8")
     suspend fun byOriginalYear(n: String, y: Int, kind: String, except: Long = -1): List<ContentEntity>
     @RawQuery suspend fun raw(q: SupportSQLiteQuery): List<ContentEntity>
+    @RawQuery(observedEntities = [ContentEntity::class, CollectionEntryEntity::class, SourceEntity::class, SourceContentEntity::class])
+    fun rawFlow(q: SupportSQLiteQuery): Flow<List<ContentEntity>>
+    @Query("SELECT DISTINCT countries FROM content WHERE countries != '' AND hidden = 0") suspend fun countryStrings(): List<String>
     @RawQuery suspend fun rawCounts(q: SupportSQLiteQuery): List<CountRow>
     @Query("SELECT content.* FROM content JOIN content_fts ON content.id = content_fts.rowid WHERE content_fts MATCH :q LIMIT :n")
     suspend fun fts(q: String, n: Int): List<ContentEntity>
@@ -99,6 +102,7 @@ interface TaxonomyDao {
 
     @Upsert suspend fun upsertCategoryRef(r: ContentCategoryCrossRef)
     @Query("DELETE FROM content_category WHERE contentId = :id AND confirmed = 0") suspend fun clearInferred(id: Long)
+    @Query("SELECT categoryId FROM content_category WHERE contentId = :id AND confirmed = 1") suspend fun confirmedCategoriesOf(id: Long): List<String>
     @Query("SELECT categoryId FROM content_category WHERE contentId = :id") suspend fun categoriesOf(id: Long): List<String>
     @Query("UPDATE OR IGNORE content_category SET contentId = :to WHERE contentId = :from") suspend fun moveCategoryRefs(from: Long, to: Long)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertGenreRef(r: ContentGenreCrossRef)
@@ -128,6 +132,11 @@ interface SeriesDao {
     @Query("DELETE FROM playback_option WHERE contentId = :id AND sourceId = :s") suspend fun clearOptions(id: Long, s: String)
     @Insert suspend fun insertOptions(l: List<PlaybackOptionEntity>)
     @Query("SELECT * FROM playback_option WHERE contentId = :id ORDER BY sourceId, id") suspend fun optionsOf(id: Long): List<PlaybackOptionEntity>
+    @Query("UPDATE OR IGNORE season SET contentId = :to WHERE contentId = :from") suspend fun moveSeasons(from: Long, to: Long)
+    @Query("UPDATE OR IGNORE episode SET contentId = :to WHERE contentId = :from") suspend fun moveEpisodes(from: Long, to: Long)
+    @Query("UPDATE OR IGNORE audio_track SET contentId = :to WHERE contentId = :from") suspend fun moveAudio(from: Long, to: Long)
+    @Query("UPDATE playback_option SET contentId = :to WHERE contentId = :from") suspend fun moveOptions(from: Long, to: Long)
+    @Query("UPDATE OR IGNORE rating SET contentId = :to WHERE contentId = :from") suspend fun moveRatings(from: Long, to: Long)
     @Upsert suspend fun upsertRatings(l: List<RatingEntity>)
     @Query("SELECT * FROM rating WHERE contentId = :id ORDER BY provider") suspend fun ratingsOf(id: Long): List<RatingEntity>
 
@@ -138,6 +147,14 @@ interface SeriesDao {
             "WHERE e.publishedAt IS NOT NULL AND e.sourceId IN (SELECT adapterId FROM source WHERE enabled = 1) ORDER BY e.publishedAt DESC LIMIT :n OFFSET :o"
     )
     suspend fun latest(n: Int, o: Int): List<ReleaseRow>
+
+    @Query(
+        "SELECT e.contentId AS contentId, c.title AS title, c.posterUrl AS posterUrl, e.sourceId AS sourceId, e.seasonNumber AS seasonNumber, e.number AS number, " +
+            "e.title AS episodeTitle, e.publishedAt AS publishedAt, e.airDate AS airDate, e.voiceover AS voiceover, e.voiceoverPublishedAt AS voiceoverPublishedAt, " +
+            "e.stillUrl AS stillUrl, e.derived AS derived FROM episode e JOIN content c ON c.id = e.contentId " +
+            "WHERE e.publishedAt IS NOT NULL AND e.sourceId IN (SELECT adapterId FROM source WHERE enabled = 1) ORDER BY e.publishedAt DESC LIMIT :n"
+    )
+    fun latestFlow(n: Int): Flow<List<ReleaseRow>>
 
     @Query(
         "SELECT e.contentId AS contentId, c.title AS title, c.posterUrl AS posterUrl, e.sourceId AS sourceId, e.seasonNumber AS seasonNumber, e.number AS number, " +
@@ -154,6 +171,10 @@ interface UserDao {
     @Query("SELECT c.* FROM content c JOIN (SELECT contentId, MAX(watchedAt) AS t FROM watch_history GROUP BY contentId) h ON h.contentId = c.id ORDER BY h.t DESC LIMIT :n")
     fun history(n: Int): Flow<List<ContentEntity>>
     @Query("DELETE FROM watch_history") suspend fun clearHistory()
+    @Query("UPDATE OR IGNORE library SET contentId = :to WHERE contentId = :from") suspend fun moveLibrary(from: Long, to: Long)
+    @Query("UPDATE OR IGNORE watch_progress SET contentId = :to WHERE contentId = :from") suspend fun moveProgress(from: Long, to: Long)
+    @Query("UPDATE watch_history SET contentId = :to WHERE contentId = :from") suspend fun moveHistory(from: Long, to: Long)
+    @Query("UPDATE OR IGNORE collection_entry SET contentId = :to WHERE contentId = :from") suspend fun moveCollections(from: Long, to: Long)
 
     @Upsert suspend fun upsertProgress(p: WatchProgressEntity)
     @Query("SELECT * FROM watch_progress WHERE contentId = :id AND seasonNumber = :s AND episodeNumber = :e") suspend fun progress(id: Long, s: Int, e: Int): WatchProgressEntity?
