@@ -91,8 +91,28 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
                 is AdapterResult.Unsupported -> {}
             }
         }
-        if (external != null) context.startActivity(Intent(context, pro.noodle.cinema.player.EmbeddedPlayerActivity::class.java).putExtra("url", external).putExtra("domains", externalDomains.toTypedArray()))
+        if (external != null) {
+            val resolved = nativeStream(context, external!!)
+            if (resolved != null) {
+                context.startActivity(Intent(context, PlayerActivity::class.java).putExtra("url", resolved.url).putExtra("format", resolved.format.name).putExtra("referer", resolved.referer)
+                    .putExtra("contentId", id).putExtra("season", s ?: 0).putExtra("episode", e ?: 0).putExtra("title", content.value?.title ?: ""))
+                return@launch
+            }
+            message = "Прямой поток не найден — открываю официальный плеер сайта"
+            context.startActivity(Intent(context, pro.noodle.cinema.player.EmbeddedPlayerActivity::class.java).putExtra("url", external).putExtra("domains", externalDomains.toTypedArray()))
+        }
         else if (message == null) message = "Источники не предоставили допустимого способа воспроизведения"
+    }
+
+    /** Native playback chain: static page analysis (+ same-site player iframes) → invisible-browser sniffing of the official page → null (caller shows the official player). */
+    private suspend fun nativeStream(context: Context, page: String): pro.noodle.cinema.playback.ResolvedStream? {
+        message = "Ищу прямой поток для встроенного плеера…"
+        val resolver = pro.noodle.cinema.playback.StreamResolver(c.http) { domains -> pro.noodle.cinema.core.net.RobotsAwareFetcher(pro.noodle.cinema.core.net.OkHttpFetcher(c.http, pro.noodle.cinema.core.net.HostPolicy(domains), pro.noodle.cinema.adapters.contract.NetworkLimits(minIntervalMs = 800, maxParallel = 1, timeoutSec = 25, maxBodyBytes = 3_000_000), isOnline = c::online), c.registry.robots) }
+        val pref = c.current.preferredQuality
+        var list = resolver.resolve(page)
+        if (list.isEmpty()) list = resolver.verify(pro.noodle.cinema.playback.StreamSniffer.sniff(context, page, c.registry.robots), page)
+        message = null
+        return pro.noodle.cinema.playback.StreamResolver.pick(list, pref)
     }
 
     class Factory(private val c: AppContainer, private val id: Long) : ViewModelProvider.Factory {

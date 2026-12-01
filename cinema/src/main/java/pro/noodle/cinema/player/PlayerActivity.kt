@@ -41,7 +41,10 @@ class PlayerActivity : ComponentActivity() {
         val format = intent.getStringExtra("format")
         val item = MediaItem.Builder().setUri(url).setMediaMetadata(MediaMetadata.Builder().setTitle(intent.getStringExtra("title")).build())
             .apply { when (format) { "HLS" -> setMimeType(MimeTypes.APPLICATION_M3U8); "DASH" -> setMimeType(MimeTypes.APPLICATION_MPD) } }.build()
-        val p = ExoPlayer.Builder(this).build().also { player = it }
+        val referer = intent.getStringExtra("referer")
+        val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(c.http)
+            .setDefaultRequestProperties(buildMap { if (!referer.isNullOrEmpty()) { put("Referer", referer); put("User-Agent", pro.noodle.cinema.playback.BrowserLikeUa.VALUE) } })
+        val p = ExoPlayer.Builder(this).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this).setDataSourceFactory(http)).build().also { player = it }
         lifecycleScope.launch {
             val s = c.settings.flow.first()
             p.setMediaItem(item)
