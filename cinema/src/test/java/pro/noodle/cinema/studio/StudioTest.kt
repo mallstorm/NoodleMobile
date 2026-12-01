@@ -61,3 +61,13 @@ class StudioTest {
         assertEquals(FingerprintStatus.MINOR_CHANGE, FingerprintMath.classify(0.05)); assertEquals(FingerprintStatus.MAJOR_CHANGE, FingerprintMath.classify(0.2))
     }
 }
+
+class StudioAgentTest {
+    @Test fun extractsJsonActionFromFencedReply() {
+        val a = StudioAiRouter.extractJsonObject("Думаю...\n```json\n{\"tool\":\"fetch\",\"args\":{\"url\":\"https://example.com/\"}}\n```")
+        assertEquals("fetch", org.json.JSONObject(a!!).getString("tool"))
+    }
+    @Test fun providersMatchOriginalFive() {
+        assertEquals(listOf("Без AI", "Kilo Code", "Cline", "ChatGPT", "Grok"), StudioAiProvider.entries.map { it.title })
+    }
+}

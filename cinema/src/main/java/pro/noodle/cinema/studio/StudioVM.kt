@@ -68,9 +68,16 @@ class StudioVM(private val c: AppContainer) : ViewModel() {
     fun generate() = viewModelScope.launch {
         ui = ui.copy(busy = true, error = "", message = "", testStatus = "", testLines = emptyList(), notes = emptyList(), attempts = 0)
         try {
-            val r = service.generate(ui.url, ui.task, null, ui.provider, ui.model) { m -> ui = ui.copy(message = m) }
+            val useAi = ui.provider != StudioAiProvider.LOCAL && ui.connected && ui.model.isNotBlank()
+            val r = service.generate(ui.url, ui.task, null, if (useAi) ui.provider else StudioAiProvider.LOCAL, ui.model) { m -> ui = ui.copy(message = m) }
             ui = ui.copy(json = r.json, testStatus = r.test?.status.orEmpty(), testLines = r.test?.lines.orEmpty(), notes = r.notes, attempts = r.attempts,
-                message = if (r.test?.status == "healthy") "Готово: тест пройден. Проверьте JSON и сохраните." else "Черновик создан, но тест не полностью пройден — проверьте результат.")
+                message = when {
+                    r.test?.status == "healthy" && r.attempts == 0 -> "Готово: локальный анализ справился, тест пройден. Проверьте JSON и сохраните."
+                    r.test?.status == "healthy" -> "Готово: адаптер доработан моделью (${r.model ?: ui.model}), тест пройден."
+                    useAi -> "Локально и с моделью полностью не получилось — проверьте результат и тест."
+                    ui.provider != StudioAiProvider.LOCAL -> "Локально тест не пройден. Подключите модель (войти и выбрать), и Studio доработает адаптер сама."
+                    else -> "Черновик создан, но тест не полностью пройден — проверьте результат."
+                })
         } catch (e: CancellationException) { throw e } catch (e: Exception) { ui = ui.copy(error = e.message ?: e.javaClass.simpleName, message = "") }
         ui = ui.copy(busy = false)
     }

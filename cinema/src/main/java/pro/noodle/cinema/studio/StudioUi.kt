@@ -35,7 +35,8 @@ fun StudioScreen(vm: StudioVM, onClose: () -> Unit, onSaved: () -> Unit) {
         OutlinedTextField(s.url, vm::setUrl, Modifier.fillMaxWidth(), label = { Text("HTTPS URL каталога или главной") }, singleLine = true, colors = tf)
         OutlinedTextField(s.task, vm::setTask, Modifier.fillMaxWidth(), label = { Text("Что должен делать адаптер") },
             placeholder = { Text("Каталог фильмов и сериалов, поиск, описание, прямой HLS/MP4-поток") }, minLines = 3, maxLines = 6, colors = tf)
-        Text("Обработка", color = C.Text, fontWeight = FontWeight.SemiBold)
+        Text("Нейросеть для доводки", color = C.Text, fontWeight = FontWeight.SemiBold)
+        Text("Сначала адаптер строится локально и проверяется. Если тест не пройден — автоматически подключается выбранная модель (читает сайт инструментами, правит адаптер и проверяет его тестом). «Без AI» — только локально.", color = C.Muted, fontSize = 11.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(StudioAiProvider.entries.toList()) { p -> FilterChip(s.provider == p, { vm.setProvider(p) }, label = { Text(p.title) }) }
         }
@@ -70,8 +71,8 @@ fun StudioScreen(vm: StudioVM, onClose: () -> Unit, onSaved: () -> Unit) {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(vm::generate, enabled = !s.busy && !s.authBusy && s.url.isNotBlank() && (s.provider == StudioAiProvider.LOCAL || (s.connected && s.model.isNotBlank())),
-                colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Icon(Icons.Outlined.Science, null); Spacer(Modifier.width(5.dp)); Text(if (s.provider == StudioAiProvider.LOCAL) "Создать черновик" else "Создать адаптер") }
+            Button(vm::generate, enabled = !s.busy && !s.authBusy && s.url.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Icon(Icons.Outlined.Science, null); Spacer(Modifier.width(5.dp)); Text("Создать адаптер") }
         }
         if (s.busy || s.authBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Panel)
         if (s.message.isNotBlank()) Text(s.message, color = C.Accent, fontSize = 13.sp)

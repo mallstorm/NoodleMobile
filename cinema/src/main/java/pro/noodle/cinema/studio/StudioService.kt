@@ -19,8 +19,7 @@ class StudioService(
     private val isOnline: () -> Boolean = { true },
 ) {
     companion object {
-        const val MAX_AI_ATTEMPTS = 3
-        private const val SYSTEM = """You generate a declarative adapter ("SNP v1") for a video catalog website for the Android app Noodle Mobile Pro.
+        internal const val SYSTEM = """You generate a declarative adapter ("SNP v1") for a video catalog website for the Android app Noodle Mobile Pro.
 Return ONE JSON object and nothing else. Schema:
 {"schema":"noodle.snp/1","id":"user.<site-with-dashes>","name":"...","version":"1.0.0","contractVersion":"1.0","homepage":"https://host/",
  "domains":["registrable-domain.tld"],"imageDomains":["cdn-domain.tld"],"languages":["ru"],"kinds":["MOVIE","SERIES"],"minIntervalMs":1500,
@@ -32,7 +31,7 @@ Rules: only https; only CSS selectors (jsoup syntax) and regex, NO scripts/code;
 omit sections you cannot support from the evidence (never invent selectors); never target login/paywall/captcha/DRM-protected content; "stream" only if a direct public m3u8/mpd/mp4 URL is visible in the page markup, and "downloadable" must stay false unless the site explicitly allows downloads."""
     }
 
-    private fun polite(domains: Set<String>): HttpFetcher = RobotsAwareFetcher(
+    internal fun polite(domains: Set<String>): HttpFetcher = RobotsAwareFetcher(
         OkHttpFetcher(client, HostPolicy(domains), NetworkLimits(minIntervalMs = 1200, maxParallel = 1, timeoutSec = 30, maxBodyBytes = 3_000_000), isOnline = isOnline), registry.robots)
 
     private fun hostOf(url: String) = java.net.URI(url).host?.lowercase() ?: error("Некорректный URL")
@@ -88,34 +87,17 @@ omit sections you cannot support from the evidence (never invent selectors); nev
         return StudioTest(ok, if (!ok) "broken" else if (degraded) "degraded" else "healthy", lines)
     }
 
-    private fun userPrompt(url: String, task: String, a: SiteAnalysis, draft: String, prev: StudioTest?, prevJson: String?): String = buildString {
-        appendLine("Site: $url"); appendLine("Task: ${task.ifBlank { "каталог, поиск, карточка, поток" }}")
-        appendLine("Engine: ${a.generator.ifBlank { "unknown" }}; language: ${a.language}; detected cards: ${a.itemCount}; notes: ${a.notes.joinToString(" | ")}")
-        appendLine("Sample cards (outerHTML):"); a.cardHtml.forEach { appendLine(it) }
-        a.searchFormHtml?.let { appendLine("Search form:"); appendLine(it) }
-        appendLine("Local draft:"); appendLine(draft)
-        if (prev != null) { appendLine("The previous attempt failed the live test:"); appendLine(prev.lines.joinToString("\n")); appendLine("Previous JSON:"); appendLine(prevJson) ; appendLine("Fix only what the evidence supports.") }
-    }
-
     suspend fun generate(url: String, task: String, name: String?, provider: StudioAiProvider, model: String, progress: (String) -> Unit): StudioResult {
         progress("Анализ сайта (robots.txt, карточки, поиск, пагинация)…")
         val (analysis, draftObj) = analyze(url, name)
         var json = draftObj.toString(2)
         progress("Live-тест локального черновика…")
         var test = test(json); var attempts = 0; var usedModel: String? = null
-        if (provider != StudioAiProvider.LOCAL) {
-            var prev: StudioTest? = null; var prevJson: String? = null
-            while (attempts < MAX_AI_ATTEMPTS && (attempts == 0 || test.status != "healthy")) {
-                attempts++; progress("AI-попытка $attempts из $MAX_AI_ATTEMPTS…")
-                try {
-                    val reply = ai.complete(provider, model, SYSTEM, userPrompt(url, task, analysis, draftObj.toString(), prev, prevJson))
-                    usedModel = reply.model
-                    val candidate = JSONObject(reply.json).toString(2)
-                    val t = test(candidate)
-                    if (t.ok && (t.status == "healthy" || !test.ok || test.status != "healthy" && rank(t) >= rank(test)) ) { json = candidate; test = t }
-                    prev = t; prevJson = candidate
-                } catch (e: CancellationException) { throw e } catch (e: Exception) { prev = StudioTest(false, "ai_error", listOf("AI: ${e.message}")); if (attempts >= MAX_AI_ATTEMPTS) break }
-            }
+        if (provider != StudioAiProvider.LOCAL && test.status != "healthy") {
+            progress("Локально не получилось — подключаю ${provider.title}…")
+            val out = StudioAgent(ai, ::polite, ::test, SYSTEM).run(provider, model, url, task, analysis, json, test, progress)
+            attempts = out.steps; usedModel = out.model
+            if (out.json != null && out.test != null && rank(out.test) >= rank(test)) { json = out.json; test = out.test }
         }
         return StudioResult(json, test, analysis.notes, attempts, usedModel)
     }
@@ -137,12 +119,9 @@ omit sections you cannot support from the evidence (never invent selectors); nev
         val (analysis, draftObj) = try { analyze(ad.manifest.homepage, ad.manifest.name) } catch (e: CancellationException) { throw e } catch (e: Exception) { return false }
         val before = test(raw)
         if (before.status == "healthy") return false
-        repeat(MAX_AI_ATTEMPTS) { i ->
-            val reply = try { ai.complete(provider, model, SYSTEM, userPrompt(ad.manifest.homepage, "Исправь адаптер ${ad.manifest.name}: сайт изменил вёрстку", analysis, draftObj.toString(), before, raw)) } catch (e: CancellationException) { throw e } catch (e: Exception) { return false }
-            val cand = try { JSONObject(reply.json).put("id", ad.manifest.id).put("version", bump(ad.manifest.version)).toString(2) } catch (e: Exception) { return@repeat }
-            val t = test(cand)
-            if (t.ok && rank(t) > rank(before)) { registry.importSnp(cand.toByteArray()); return true }
-        }
+        val out = try { StudioAgent(ai, ::polite, ::test, SYSTEM).run(provider, model, ad.manifest.homepage, "Исправь адаптер ${ad.manifest.name}: сайт изменил вёрстку", analysis, raw, before) {} } catch (e: CancellationException) { throw e } catch (e: Exception) { return false }
+        val cand = out.json?.let { runCatching { JSONObject(it).put("id", ad.manifest.id).put("version", bump(ad.manifest.version)).toString(2) }.getOrNull() }
+        if (cand != null && out.test != null && out.test.ok && rank(out.test) > rank(before)) { registry.importSnp(cand.toByteArray()); return true }
         return false
     }
 
