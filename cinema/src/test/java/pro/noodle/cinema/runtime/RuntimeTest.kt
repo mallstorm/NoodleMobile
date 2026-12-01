@@ -76,6 +76,19 @@ class SnpImporterTest {
         assertTrue(e is SnpException)
     }
 
+    @Test fun streamSectionGivesDirectOptionOnlyInsideAllowedDomains() = runBlocking {
+        val withStream = SNP.replace("\"detail\":", "\"stream\":{\"regex\":\"(https://[^\\\"']+\\\\.m3u8)\",\"downloadable\":false},\"detail\":")
+        val spec = parse(withStream)
+        assertTrue(Capability.PLAYBACK_DIRECT in spec.manifest.capabilities)
+        val ok = DeclarativeAdapter(spec, PageFetcher(mapOf("https://films.example/m/1" to "<video src='https://cdn.films.example/v/a.m3u8'>")))
+        val o = (ok.getPlaybackOptions(PlaybackRequest("/m/1")) as AdapterResult.Success).value.options
+        assertTrue(o[0] is PlaybackOption.Direct && (o[0] as PlaybackOption.Direct).format == StreamFormat.HLS)
+        val foreign = DeclarativeAdapter(spec, PageFetcher(mapOf("https://films.example/m/1" to "<video src='https://evil.example/a.m3u8'>")))
+        val o2 = (foreign.getPlaybackOptions(PlaybackRequest("/m/1")) as AdapterResult.Success).value.options
+        assertTrue(o2.size == 1 && o2[0] is PlaybackOption.External)
+        assertTrue(runCatching { parse(SNP.replace("\"detail\":", "\"stream\":{\"regex\":\"(\"},\"detail\":")) }.exceptionOrNull() is SnpException)
+    }
+
     @Test fun declarativeAdapterParsesListSearchAndDetails() = runBlocking {
         val html = """<div class=card><a href="/m/1"><span class=t>Фильм Один</span><img src="/p1.jpg"> 2021</a></div>
             <div class=card><a href="https://evil.example/x"><span class=t>Чужой</span></a></div>

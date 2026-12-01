@@ -17,8 +17,11 @@ import java.security.MessageDigest
 data class Selectors(val url: String, val item: String, val link: String, val title: String, val poster: String? = null, val year: String? = null, val next: String? = null)
 data class SnpSpec(
     val manifest: CinemaAdapterManifest, val list: Selectors?, val search: Selectors?,
-    val detailDescription: String?, val raw: String,
+    val detailDescription: String?, val raw: String, val stream: StreamSpec? = null,
 )
+
+/** Direct stream discovery on the title page: first https URL matching [regex] (group 1 or whole match) inside the allowed domains. */
+data class StreamSpec(val regex: String, val downloadable: Boolean = false)
 
 class SnpException(message: String) : Exception(message)
 
@@ -53,10 +56,15 @@ object SnpImporter {
         val list = o.optJSONObject("list")?.let { selectors(it, domains, needsQuery = false) }
         val search = o.optJSONObject("search")?.let { selectors(it, domains, needsQuery = true) }
         if (list == null && search == null) throw SnpException("Нужен раздел list или search")
+        val stream = o.optJSONObject("stream")?.let { st ->
+            val rx = st.optString("regex").ifEmpty { throw SnpException("В stream нужен regex") }
+            try { Regex(rx) } catch (e: Exception) { throw SnpException("Некорректный regex потока") }
+            StreamSpec(rx, st.optBoolean("downloadable", false))
+        }
         val caps = buildSet {
             if (list != null) add(Capability.BROWSE); if (search != null) add(Capability.SEARCH)
             if (o.optJSONObject("detail")?.optString("description").isNullOrEmpty().not()) add(Capability.DETAILS)
-            add(Capability.PLAYBACK_EXTERNAL)
+            add(Capability.PLAYBACK_EXTERNAL); if (stream != null) add(Capability.PLAYBACK_DIRECT)
         }
         val manifest = CinemaAdapterManifest(
             id = id, name = name, version = o.optString("version", "1.0.0"), contractVersion = contract, homepage = homepage,
@@ -65,7 +73,7 @@ object SnpImporter {
             limits = NetworkLimits(minIntervalMs = maxOf(1000L, o.optLong("minIntervalMs", 1500)), maxParallel = 1),
             packageSha256 = hash, builtIn = false,
         )
-        return SnpSpec(manifest, list, search, o.optJSONObject("detail")?.optString("description")?.takeIf { it.isNotEmpty() }, text)
+        return SnpSpec(manifest, list, search, o.optJSONObject("detail")?.optString("description")?.takeIf { it.isNotEmpty() }, text, stream)
     }
 
     private fun strings(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
@@ -137,6 +145,20 @@ class DeclarativeAdapter(private val spec: SnpSpec, private val http: HttpFetche
         ))
     }
 
-    override suspend fun getPlaybackOptions(request: PlaybackRequest): AdapterResult<PlaybackOptions> =
-        AdapterResult.Success(PlaybackOptions(listOf(PlaybackOption.External(origin + request.contentId, "Открыть на ${manifest.name}"))))
+    override suspend fun getPlaybackOptions(request: PlaybackRequest): AdapterResult<PlaybackOptions> = guarded {
+        val page = origin + request.contentId
+        val opts = ArrayList<PlaybackOption>()
+        spec.stream?.let { st ->
+            val body = http.get(page).body
+            val m = Regex(st.regex).find(body)
+            val url = m?.let { it.groupValues.getOrNull(1)?.takeIf { g -> g.startsWith("http") } ?: it.value }?.replace("\\/", "/")
+            val host = url?.let { runCatching { URI(it) }.getOrNull() }
+            if (url != null && host?.scheme == "https" && manifest.domains.any { d -> host.host?.lowercase()?.let { it == d || it.endsWith(".$d") } == true }) {
+                val fmt = when { url.contains(".m3u8") -> StreamFormat.HLS; url.contains(".mpd") -> StreamFormat.DASH; else -> StreamFormat.MP4 }
+                opts += PlaybackOption.Direct(url, fmt, downloadable = st.downloadable)
+            }
+        }
+        opts += PlaybackOption.External(page, "Открыть на ${manifest.name}")
+        AdapterResult.Success(PlaybackOptions(opts))
+    }
 }

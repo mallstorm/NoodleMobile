@@ -67,7 +67,7 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
     /** Resolves the playback options through the adapter, opens the player for direct streams or the official page otherwise. */
     fun play(context: Context, s: Int?, e: Int?) = viewModelScope.launch {
         c.repo.markOpened(id, null, s, e)
-        var external: String? = null
+        var external: String? = null; var externalDomains: Set<String> = emptySet()
         for (sc in sources) {
             val a = c.registry.get(sc.sourceId) ?: continue
             val season = s?.let { n -> c.db.series().seasonsNow(id).firstOrNull { it.number == n && (it.sourceId == sc.sourceId) }?.sourceContentId } ?: sc.sourceContentId
@@ -80,13 +80,13 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
                             .putExtra("contentId", id).putExtra("season", s ?: 0).putExtra("episode", e ?: 0).putExtra("title", content.value?.title ?: ""))
                         return@launch
                     }
-                    external = external ?: r.value.options.filterIsInstance<PlaybackOption.External>().firstOrNull()?.url
+                    if (external == null) { external = r.value.options.filterIsInstance<PlaybackOption.External>().firstOrNull()?.url; externalDomains = a.manifest.domains }
                 }
                 is AdapterResult.Failure -> message = "${a.manifest.name}: ${r.error.message}"
                 is AdapterResult.Unsupported -> {}
             }
         }
-        if (external != null) context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(external)))
+        if (external != null) context.startActivity(Intent(context, pro.noodle.cinema.player.EmbeddedPlayerActivity::class.java).putExtra("url", external).putExtra("domains", externalDomains.toTypedArray()))
         else if (message == null) message = "Источники не предоставили допустимого способа воспроизведения"
     }
 
