@@ -14,7 +14,14 @@ import pro.noodle.cinema.adapters.runtime.AdapterRegistry
 import pro.noodle.cinema.catalog.repository.CatalogRepository
 import pro.noodle.cinema.core.net.SharedHttp
 import pro.noodle.cinema.data.CinemaDatabase
+import pro.noodle.cinema.settings.CinemaSettings
 import pro.noodle.cinema.settings.SettingsStore
+import pro.noodle.cinema.downloads.DownloadManager
+import pro.noodle.cinema.core.net.HostPolicy
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import java.io.IOException
 import pro.noodle.cinema.sync.SyncEngine
 import pro.noodle.cinema.sync.SyncMode
 import pro.noodle.cinema.sync.SyncScheduler
@@ -28,6 +35,17 @@ class AppContainer(val app: Application) {
     val http = SharedHttp.baseClient(app.cacheDir)
     val registry = AdapterRegistry(db, http, isOnline = ::online)
     val sync = SyncEngine(registry, repo, db)
+    @Volatile var current = CinemaSettings()
+    val downloads = DownloadManager(java.io.File(app.filesDir, "downloads"), db, http, scope, { current.wifiOnlyDownloads }, ::unmetered)
+
+    /** Images are fetched only over HTTPS from domains that registered adapters declare (SSRF-safe: SafeDns + per-hop host check). */
+    val imageClient = http.newBuilder().addNetworkInterceptor { chain ->
+        val host = chain.request().url.host
+        val allowed = registry.all().flatMap { it.manifest.imageDomains + it.manifest.domains }.toSet()
+        if (chain.request().url.scheme != "https" || !HostPolicy(allowed).isAllowedHost(host)) throw IOException("Домен изображения не разрешён: $host")
+        chain.proceed(chain.request())
+    }.build()
+    val imageLoader = ImageLoader.Builder(app).components { add(OkHttpNetworkFetcherFactory(callFactory = { imageClient })) }.build()
 
     fun online(): Boolean {
         val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -44,14 +62,16 @@ class AppContainer(val app: Application) {
 
     fun start() = scope.launch {
         repo.bootstrap(); registry.load()
-        settings.flow.first().also { repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it) }
+        settings.flow.first().also { current = it; repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it) }
         ready = true
+        downloads.restore { emptySet() }
         if (db.content().count() == 0) SyncScheduler.syncNow(app, initial = true)
-        settings.flow.collect { repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it) }
+        settings.flow.collect { current = it; repo.autoClassify = it.autoCategorize; SyncScheduler.apply(app, it) }
     }
 }
 
-class CinemaApp : Application() {
+class CinemaApp : Application(), SingletonImageLoader.Factory {
+    override fun newImageLoader(context: coil3.PlatformContext): ImageLoader = container.imageLoader
     lateinit var container: AppContainer; private set
     override fun onCreate() {
         super.onCreate()

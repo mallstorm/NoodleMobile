@@ -28,7 +28,7 @@ enum class CatalogSort(val sql: String) {
 data class CatalogFilter(
     val categoryId: String? = null, val genreId: String? = null, val year: Int? = null,
     val yearFrom: Int? = null, val yearTo: Int? = null, val country: String? = null, val minRating: Double? = null,
-    val kind: String? = null, val sourceId: String? = null, val voiceover: String? = null, val quality: String? = null,
+    val kind: String? = null, val sourceId: String? = null, val collection: String? = null, val voiceover: String? = null, val quality: String? = null,
     val sort: CatalogSort = CatalogSort.POPULARITY,
 )
 
@@ -289,6 +289,7 @@ class CatalogRepository(val db: CinemaDatabase, private val clock: () -> Long = 
         val sb = StringBuilder("SELECT c.* FROM content c ")
         if (f.categoryId != null) { sb.append("JOIN content_category cc ON cc.contentId = c.id AND cc.categoryId = ? "); args += f.categoryId }
         sb.append("WHERE c.hidden = 0 AND $visible ")
+        f.collection?.let { sb.append("AND c.id IN (SELECT contentId FROM collection_entry WHERE collection = ?) "); args += it }
         f.genreId?.let { sb.append("AND EXISTS (SELECT 1 FROM content_genre g WHERE g.contentId = c.id AND g.genreId = ?) "); args += it }
         f.year?.let { sb.append("AND c.year = ? "); args += it }
         f.yearFrom?.let { sb.append("AND c.year >= ? "); args += it }
