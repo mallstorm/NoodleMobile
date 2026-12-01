@@ -22,6 +22,7 @@ data class CinemaSettings(
     val pictureInPicture: Boolean = true,
     val playbackSpeed: Float = 1f,
     val diagnostics: Boolean = false,
+    val uiScalePercent: Int = 100,
 )
 
 class SettingsStore(private val context: Context) {
@@ -31,7 +32,7 @@ class SettingsStore(private val context: Context) {
         val wifiDl = booleanPreferencesKey("wifi_downloads"); val interval = intPreferencesKey("sync_interval")
         val quality = stringPreferencesKey("quality"); val voice = stringPreferencesKey("voiceover")
         val next = booleanPreferencesKey("auto_next"); val resume = booleanPreferencesKey("resume")
-        val pip = booleanPreferencesKey("pip"); val speed = floatPreferencesKey("speed"); val diag = booleanPreferencesKey("diagnostics")
+        val scale = intPreferencesKey("ui_scale"); val pip = booleanPreferencesKey("pip"); val speed = floatPreferencesKey("speed"); val diag = booleanPreferencesKey("diagnostics")
     }
 
     val flow: Flow<CinemaSettings> = context.store.data.map { p ->
@@ -40,7 +41,7 @@ class SettingsStore(private val context: Context) {
             p[K.auto] ?: d.autoCategorize, p[K.bg] ?: d.backgroundSync, p[K.previews] ?: d.loadPreviews,
             p[K.wifiSync] ?: d.wifiOnlySync, p[K.wifiDl] ?: d.wifiOnlyDownloads, (p[K.interval] ?: d.syncIntervalHours).coerceIn(1, 48),
             p[K.quality] ?: d.preferredQuality, p[K.voice] ?: d.preferredVoiceover, p[K.next] ?: d.autoNextEpisode,
-            p[K.resume] ?: d.resumePlayback, p[K.pip] ?: d.pictureInPicture, p[K.speed] ?: d.playbackSpeed, p[K.diag] ?: d.diagnostics,
+            p[K.resume] ?: d.resumePlayback, p[K.pip] ?: d.pictureInPicture, p[K.speed] ?: d.playbackSpeed, p[K.diag] ?: d.diagnostics, (p[K.scale] ?: d.uiScalePercent).coerceIn(80, 110),
         )
     }
 
@@ -49,13 +50,13 @@ class SettingsStore(private val context: Context) {
             val cur = CinemaSettings(
                 p[K.auto] ?: true, p[K.bg] ?: true, p[K.previews] ?: true, p[K.wifiSync] ?: true, p[K.wifiDl] ?: true,
                 p[K.interval] ?: 6, p[K.quality] ?: "auto", p[K.voice] ?: "", p[K.next] ?: true, p[K.resume] ?: true,
-                p[K.pip] ?: true, p[K.speed] ?: 1f, p[K.diag] ?: false,
+                p[K.pip] ?: true, p[K.speed] ?: 1f, p[K.diag] ?: false, p[K.scale] ?: 100,
             )
             val n = f(cur)
             p[K.auto] = n.autoCategorize; p[K.bg] = n.backgroundSync; p[K.previews] = n.loadPreviews
             p[K.wifiSync] = n.wifiOnlySync; p[K.wifiDl] = n.wifiOnlyDownloads; p[K.interval] = n.syncIntervalHours.coerceIn(1, 48)
             p[K.quality] = n.preferredQuality; p[K.voice] = n.preferredVoiceover; p[K.next] = n.autoNextEpisode
-            p[K.resume] = n.resumePlayback; p[K.pip] = n.pictureInPicture; p[K.speed] = n.playbackSpeed; p[K.diag] = n.diagnostics
+            p[K.resume] = n.resumePlayback; p[K.pip] = n.pictureInPicture; p[K.speed] = n.playbackSpeed; p[K.diag] = n.diagnostics; p[K.scale] = n.uiScalePercent.coerceIn(80, 110)
         }
     }
 }

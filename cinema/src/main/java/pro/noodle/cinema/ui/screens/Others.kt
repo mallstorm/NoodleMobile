@@ -192,6 +192,12 @@ fun SettingsScreen(vm: SettingsVM) {
     }
     LazyColumn(contentPadding = PaddingValues(12.dp)) {
         item {
+            SectionHeader("Интерфейс")
+            Text("Масштаб интерфейса: ${s.uiScalePercent}%", color = C.Text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text("100% — базовый компактный размер. Меньше — мельче, больше — крупнее.", color = C.Muted, fontSize = 12.sp)
+            Slider(s.uiScalePercent.toFloat(), { raw -> val v = when { raw >= 105f -> 110; raw >= 95f -> 100; raw >= 85f -> 90; else -> 80 }; if (v != s.uiScalePercent) vm.update { it.copy(uiScalePercent = v) } },
+                valueRange = 80f..110f, steps = 2, modifier = Modifier.height(28.dp), colors = SliderDefaults.colors(thumbColor = C.Accent, activeTrackColor = C.Accent, inactiveTrackColor = C.Border))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { listOf("80%", "90%", "100%", "110%").forEach { Text(it, color = C.Muted, fontSize = 11.sp) } }
             SectionHeader("Каталог")
             Sw("Автокатегоризация", "Определять категории по правилам, если источник их не указал", s.autoCategorize) { v -> vm.update { it.copy(autoCategorize = v) } }
             Sw("Фоновое обновление", "Периодическая синхронизация каталога", s.backgroundSync) { v -> vm.update { it.copy(backgroundSync = v) } }

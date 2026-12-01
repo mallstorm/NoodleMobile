@@ -39,7 +39,7 @@ fun AppRoot(c: AppContainer) {
     val factory = remember { Factory(c) }
     val settings by c.settings.flow.collectAsState(initial = pro.noodle.cinema.settings.CinemaSettings())
     val d = androidx.compose.ui.platform.LocalDensity.current
-    CompositionLocalProvider(LocalPreviews provides settings.loadPreviews, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.8f, d.fontScale)) {
+    CompositionLocalProvider(LocalPreviews provides settings.loadPreviews, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.8f * settings.uiScalePercent / 100f, d.fontScale)) {
         CinemaTheme {
             val nav = rememberNavController()
             val entry by nav.currentBackStackEntryAsState()
