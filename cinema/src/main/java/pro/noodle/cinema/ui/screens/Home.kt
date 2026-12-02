@@ -39,12 +39,13 @@ private val catIcons: Map<String, ImageVector> = mapOf(
 )
 
 @Composable
-fun HomeScreen(vm: HomeVM, onOpen: (Long) -> Unit, onCategory: (String?) -> Unit, onCalendar: () -> Unit) {
+fun HomeScreen(vm: HomeVM, onOpen: (Long) -> Unit, onCategory: (String?) -> Unit, onCalendar: () -> Unit, onNew: () -> Unit = {}) {
     val premieres by vm.premieres.collectAsState(); val popular by vm.popular.collectAsState(); val latest by vm.latest.collectAsState()
     val total by vm.total.collectAsState()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
         val banners = ((premieres ?: emptyList()) + (popular ?: emptyList())).distinctBy { it.id }.filter { it.backdropUrl != null || it.posterUrl != null }.take(5)
         if (banners.isNotEmpty()) Banner(banners, onOpen)
+        TextButton(onNew) { Text("Новые видео →", color = C.Link, fontWeight = FontWeight.SemiBold) }
         else if (total == 0) {
             Flat(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                 Column(Modifier.padding(16.dp)) {

@@ -43,17 +43,19 @@ fun AppRoot(c: AppContainer) {
     CompositionLocalProvider(LocalPreviews provides settings.loadPreviews, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.8f * settings.uiScalePercent / 100f, d.fontScale)) {
         CinemaTheme {
             val nav = rememberNavController()
+            val act = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+            LaunchedEffect(Unit) { act?.intent?.getStringExtra("route")?.let { r -> act.intent.removeExtra("route"); if (r in setOf("new", "sources")) nav.navigate(r) } }
             val entry by nav.currentBackStackEntryAsState()
             val route = entry?.destination?.route?.substringBefore('?')?.substringBefore('/')
             val showBars = route != "search" && route != "studio"
             Box(Modifier.fillMaxSize().background(C.AppGradient)) {
                 Scaffold(containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                    topBar = { if (showBars) TopBar(onSearch = { nav.navigate("search") }, onRefresh = { pro.noodle.cinema.sync.SyncScheduler.syncNow(c.app) }, onCalendar = { nav.navigate("calendar") }) },
+                    topBar = { if (showBars) TopBar(onSearch = { nav.navigate("search") }, onRefresh = { pro.noodle.cinema.sync.SyncScheduler.syncNow(c.app) }, onCalendar = { nav.navigate("calendar") }, onNew = { nav.navigate("new") }) },
                     bottomBar = { if (showBars) BottomBar(route) { t -> nav.navigate(t.route) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true } } },
                 ) { pad ->
                     NavHost(nav, "home", Modifier.padding(pad)) {
                         composable("home") {
-                            HomeScreen(viewModel(factory = factory), { nav.navigate("details/$it") }, { cat -> nav.navigate(if (cat == null) "catalog" else "catalog?cat=$cat") }, { nav.navigate("calendar") })
+                            HomeScreen(viewModel(factory = factory), { nav.navigate("details/$it") }, { cat -> nav.navigate(if (cat == null) "catalog" else "catalog?cat=$cat") }, { nav.navigate("calendar") }, { nav.navigate("new") })
                         }
                         composable("catalog?cat={cat}", arguments = listOf(navArgument("cat") { type = NavType.StringType; nullable = true; defaultValue = null })) { e ->
                             CatalogScreen(viewModel(factory = factory), e.arguments?.getString("cat")) { nav.navigate("details/$it") }
@@ -63,6 +65,7 @@ fun AppRoot(c: AppContainer) {
                             DetailsScreen(viewModel(key = "details$id", factory = DetailsVM.Factory(c, id)), { nav.popBackStack() }, {}, { nav.navigate("details/$it") })
                         }
                         composable("search") { SearchScreen(viewModel(factory = factory), { nav.popBackStack() }) { nav.navigate("details/$it") } }
+                        composable("new") { pro.noodle.cinema.ui.screens.NewVideosScreen(viewModel(factory = factory)) { nav.navigate("details/$it") } }
                         composable("calendar") { CalendarScreen(viewModel(factory = factory)) { nav.navigate("details/$it") } }
                         composable("sources") { SourcesScreen(viewModel(factory = factory)) { nav.navigate("studio") } }
                         composable("studio") { pro.noodle.cinema.studio.StudioScreen(viewModel(factory = factory), { nav.popBackStack() }, { nav.popBackStack() }) }
@@ -77,7 +80,7 @@ fun AppRoot(c: AppContainer) {
 }
 
 @Composable
-private fun TopBar(onSearch: () -> Unit, onRefresh: () -> Unit, onCalendar: () -> Unit) {
+private fun TopBar(onSearch: () -> Unit, onRefresh: () -> Unit, onCalendar: () -> Unit, onNew: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(C.TopGradient).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -88,6 +91,7 @@ private fun TopBar(onSearch: () -> Unit, onRefresh: () -> Unit, onCalendar: () -
                 IconButton({ menu = true }, Modifier.size(40.dp)) { Icon(Icons.Filled.MoreVert, "Меню", tint = C.Text, modifier = Modifier.size(22.dp)) }
                 DropdownMenu(menu, { menu = false }, containerColor = C.Panel) {
                     DropdownMenuItem(text = { Text("Обновить каталог", color = C.Text) }, onClick = { menu = false; onRefresh() })
+                    DropdownMenuItem(text = { Text("Новые видео", color = C.Text) }, onClick = { menu = false; onNew() })
                     DropdownMenuItem(text = { Text("Календарь релизов", color = C.Text) }, onClick = { menu = false; onCalendar() })
                 }
             }

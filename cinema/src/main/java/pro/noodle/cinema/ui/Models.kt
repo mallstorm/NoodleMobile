@@ -22,7 +22,7 @@ class Factory(private val c: AppContainer) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
         HomeVM::class.java -> HomeVM(c); CatalogVM::class.java -> CatalogVM(c); SearchVM::class.java -> SearchVM(c)
-        SourcesVM::class.java -> SourcesVM(c); LibraryVM::class.java -> LibraryVM(c); SettingsVM::class.java -> SettingsVM(c); pro.noodle.cinema.studio.StudioVM::class.java -> pro.noodle.cinema.studio.StudioVM(c)
+        SourcesVM::class.java -> SourcesVM(c); LibraryVM::class.java -> LibraryVM(c); SettingsVM::class.java -> SettingsVM(c); pro.noodle.cinema.studio.StudioVM::class.java -> pro.noodle.cinema.studio.StudioVM(c); pro.noodle.cinema.ui.screens.NewVideosVM::class.java -> pro.noodle.cinema.ui.screens.NewVideosVM(c)
         CalendarVM::class.java -> CalendarVM(c); DownloadsVM::class.java -> DownloadsVM(c)
         else -> error("unknown VM")
     } as T

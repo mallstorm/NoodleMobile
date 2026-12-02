@@ -129,7 +129,7 @@ object Notifier {
     }
     fun notify(c: Context, id: Int, channel: String, title: String, text: String) {
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(c, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val pi = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val pi = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).putExtra("route", if (channel == CH_NEW) "new" else "sources"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(c, channel).setSmallIcon(R.drawable.ic_stat_cinema).setContentTitle(title).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text)).setContentIntent(pi).setAutoCancel(true).build()
         runCatching { NotificationManagerCompat.from(c).notify(id, n) }
