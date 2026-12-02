@@ -43,7 +43,7 @@ fun AppRoot(c: AppContainer) {
     CompositionLocalProvider(LocalPreviews provides settings.loadPreviews, androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density * 0.8f * settings.uiScalePercent / 100f, d.fontScale)) {
         CinemaTheme {
             val nav = rememberNavController()
-            val act = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+            val act = androidx.activity.compose.LocalActivity.current
             LaunchedEffect(Unit) { act?.intent?.getStringExtra("route")?.let { r -> act.intent.removeExtra("route"); if (r in setOf("new", "sources")) nav.navigate(r) } }
             val entry by nav.currentBackStackEntryAsState()
             val route = entry?.destination?.route?.substringBefore('?')?.substringBefore('/')
