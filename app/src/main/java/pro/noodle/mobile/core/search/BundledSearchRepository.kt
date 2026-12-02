@@ -49,7 +49,11 @@ class BundledSearchRepository(
     @Volatile
     private var adapterSnapshot: List<AdapterDefinition> = emptyList()
 
-    fun hasAdapters(): Boolean = runtimeRepo.listAll().isNotEmpty()
+    private val appContext = context.applicationContext
+    private val portalSearch = pro.noodle.mobile.core.portal.PortalSearch(appContext, http)
+
+    fun hasAdapters(): Boolean = runtimeRepo.listAll().isNotEmpty() ||
+        pro.noodle.mobile.core.portal.PortalHosts.searchable().any { pro.noodle.mobile.core.portal.PortalPrefs.enabled(appContext, it.id) }
 
     private fun allAdapters(): List<AdapterDefinition> {
         val cached = adapterSnapshot
@@ -79,6 +83,21 @@ class BundledSearchRepository(
         directUrlResult(query, adapters)?.let { return@coroutineScope enrichDirect(it) }
         // Запрос ищем в двух написаниях: «Анна Бали» + «Anna Bali», «ne snimaya» + «не снимая».
         val queries = listOfNotNull(query, pro.noodle.mobile.core.source.SourceNames.altQuery(query))
+        // Порталы (VK/OK/Mail.ru/Rutube): отдельный список, у них свой таймаут (скрытый браузер медленнее обычного запроса).
+        val portalDeferred = pro.noodle.mobile.core.portal.PortalHosts.searchable()
+            .filter { pro.noodle.mobile.core.portal.PortalPrefs.enabled(appContext, it.id) }
+            .map { portal ->
+                async {
+                    try {
+                        withTimeoutOrNull(PORTAL_SEARCH_TIMEOUT_MS) { portalSearch.search(portal, query, page, maxPerSource) }
+                            ?: (emptyList<VideoItem>() to SourceSearchError(portal.id, portal.name, "SEARCH_TIMEOUT", "${portal.name} не ответил вовремя."))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        emptyList<VideoItem>() to SourceSearchError(portal.id, portal.name, "SEARCH_SOURCE_EXCEPTION", e.message ?: e.javaClass.simpleName)
+                    }
+                }
+            }
         val parts = adapters.map { adapter ->
             async {
                 val perQuery = queries.map { q ->
@@ -111,10 +130,11 @@ class BundledSearchRepository(
                 items to (if (items.isNotEmpty()) null else perQuery.firstOrNull()?.second)
             }
         }.awaitAll()
+        val allParts = parts + portalDeferred.awaitAll()
         SearchBatch(
-            parts.flatMap { it.first }
+            allParts.flatMap { it.first }
                 .distinctBy { "${it.sourceBaseUrl}|${it.remoteId}|${it.watchUrl}".lowercase() },
-            parts.mapNotNull { it.second },
+            allParts.mapNotNull { it.second },
         )
     }
 
@@ -416,6 +436,7 @@ class BundledSearchRepository(
 
     companion object {
         private const val SOURCE_SEARCH_TIMEOUT_MS = 14_000L
+        private const val PORTAL_SEARCH_TIMEOUT_MS = 24_000L
         private const val RELATED_SEARCH_TIMEOUT_MS = 6_000L
         private const val MAX_SEARCH_CANDIDATES = 10
     }

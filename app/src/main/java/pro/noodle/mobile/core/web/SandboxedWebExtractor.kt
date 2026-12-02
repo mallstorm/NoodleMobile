@@ -33,6 +33,9 @@ class SandboxedWebExtractor(private val context: Context) {
         sniff: Boolean = true,
         /** Диагностика Studio: проверить, играет ли поток в самом браузере (тег <video>), и записать заголовки/cookie. */
         browserProbe: Boolean = false,
+        /** Страница-SPA (поиск на порталах): включить хранилище/размер окна, дождаться отрисовки и прокрутить. */
+        spa: Boolean = false,
+        settleMs: Long = 900L,
     ): WebExtractResult = mutex.withLock {
         if (!adapter.allowJavaScript) {
             return WebExtractResult(false, errorCode = "WEB_JS_NOT_ALLOWED", errorMessage = "SNP не разрешает JavaScript.")
@@ -42,7 +45,7 @@ class SandboxedWebExtractor(private val context: Context) {
         }
         val trace = Trace()
         try {
-            withTimeout(timeoutMs + (if (sniff) SNIFF_EXTRA_MS else 0L) + (if (browserProbe) 14_000L else 0L)) { extractOnMain(url, adapter, additionalAllowedHosts, sniff, browserProbe, trace) }
+            withTimeout(timeoutMs + (if (sniff) SNIFF_EXTRA_MS else 0L) + (if (browserProbe) 14_000L else 0L)) { extractOnMain(url, adapter, additionalAllowedHosts, sniff, browserProbe, trace, spa, settleMs) }
         } catch (_: TimeoutCancellationException) {
             val seen = synchronized(trace.captured) { trace.captured.toList() }
             val evidence = "этап=${trace.stage}; запросов=${trace.requests.get()}; хосты=${trace.hosts.take(14).joinToString(",")}; заблокировано=${trace.blocked.take(8).joinToString(",")}"
@@ -61,6 +64,8 @@ class SandboxedWebExtractor(private val context: Context) {
         sniff: Boolean,
         probe: Boolean = false,
         trace: Trace = Trace(),
+        spa: Boolean = false,
+        settleMs: Long = 900L,
     ): WebExtractResult = withContext(Dispatchers.Main.immediate) {
         suspendCancellableCoroutine { cont ->
             val cookies = CookieManager.getInstance()
@@ -70,7 +75,7 @@ class SandboxedWebExtractor(private val context: Context) {
             web.settings.apply {
                 javaScriptEnabled = true
                 // Современные плееры и Next.js-сайты падают без localStorage; в режиме sniff включаем и чистим после.
-                domStorageEnabled = sniff
+                domStorageEnabled = sniff || spa
                 databaseEnabled = false
                 allowFileAccess = false
                 allowContentAccess = false
@@ -82,8 +87,8 @@ class SandboxedWebExtractor(private val context: Context) {
                 if (Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true
             }
             CookieManager.getInstance().setAcceptCookie(adapter.allowCookies)
-            CookieManager.getInstance().setAcceptThirdPartyCookies(web, sniff && adapter.allowCookies)
-            if (sniff) {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(web, (sniff || spa) && adapter.allowCookies)
+            if (sniff || spa) {
                 // Невидимый WebView без размера даёт странице viewport 0×0: адаптивная вёрстка прячет плеер,
                 // а ленивые виджеты (IntersectionObserver) никогда не монтируются. Даём экранный размер.
                 val dm = context.resources.displayMetrics
@@ -112,7 +117,7 @@ class SandboxedWebExtractor(private val context: Context) {
                 cookies.setAcceptCookie(false)
                 cookies.removeAllCookies(null)
                 cookies.flush()
-                if (sniff) runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                if (sniff || spa) runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
                 if (cont.isActive) cont.resume(result)
             }
             web.webChromeClient = object : WebChromeClient() {
@@ -230,7 +235,12 @@ class SandboxedWebExtractor(private val context: Context) {
                         }
                     }
                     if (!sniff) {
-                        view.postDelayed({ finishNow() }, 900L)
+                        if (spa) {
+                            // Ленивая выдача: прокручиваем вниз дважды, чтобы подгрузились карточки.
+                            view.postDelayed({ view.evaluateJavascript("window.scrollTo(0, document.body.scrollHeight)", null) }, settleMs / 2)
+                            view.postDelayed({ view.evaluateJavascript("window.scrollTo(0, document.body.scrollHeight)", null) }, settleMs * 3 / 4)
+                        }
+                        view.postDelayed({ finishNow() }, settleMs)
                         return
                     }
                     // Запускаем плеер и ждём, пока страница сама запросит поток (до ~5 с).
@@ -261,7 +271,7 @@ class SandboxedWebExtractor(private val context: Context) {
                             finished = true
                             web.stopLoading()
                             web.destroy()
-                            if (sniff) runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                            if (sniff || spa) runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
                             cookies.setAcceptCookie(false)
                             cookies.removeAllCookies(null)
                             cookies.flush()

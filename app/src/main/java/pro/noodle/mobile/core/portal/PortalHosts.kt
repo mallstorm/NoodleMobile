@@ -33,6 +33,8 @@ object PortalHosts {
     private val rutube = def("portal-rutube", "Rutube", "https://rutube.ru")
     private val all = listOf(vk, ok, mail, rutube)
 
+    fun searchable(): List<AdapterDefinition> = all
+
     fun byId(id: String): AdapterDefinition? = all.firstOrNull { it.id.equals(id, true) }
 
     data class Match(val adapter: AdapterDefinition, val cardId: String, val canonicalUrl: String)

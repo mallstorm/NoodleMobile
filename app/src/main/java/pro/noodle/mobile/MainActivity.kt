@@ -610,6 +610,7 @@ private fun SettingsScreen(vm: SettingsViewModel, header: androidx.compose.found
                         Spacer(Modifier.width(8.dp))
                         Text("Запоминать позицию воспроизведения")
                     }
+                    PortalToggles()
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Switch(settings.showSourceWarnings, vm::showSourceWarnings)
                         Spacer(Modifier.width(8.dp))
@@ -719,6 +720,25 @@ private fun SettingsScreen(vm: SettingsViewModel, header: androidx.compose.found
                 if (diagnosticsMessage.isNotBlank()) {
                     Text(diagnosticsMessage, style = MaterialTheme.typography.bodySmall)
                 }
+            }
+        }
+    }
+}
+
+
+/** Поиск по видеопорталам: каждый можно отключить. */
+@Composable
+private fun PortalToggles() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Поиск по порталам", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+        Text("Запрос ищется и на этих видеопорталах. VK, OK и Mail.ru открываются скрытым браузером — это медленнее.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        pro.noodle.mobile.core.portal.PortalHosts.searchable().forEach { p ->
+            var on by remember { mutableStateOf(pro.noodle.mobile.core.portal.PortalPrefs.enabled(ctx, p.id)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(on, { on = it; pro.noodle.mobile.core.portal.PortalPrefs.setEnabled(ctx, p.id, it) })
+                Spacer(Modifier.width(8.dp))
+                Text(p.name)
             }
         }
     }
