@@ -58,7 +58,9 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
 
     private suspend fun resolveCore(original: VideoItem, adapter: AdapterDefinition, exhaustive: Boolean): PlaybackLoadResult = withContext(Dispatchers.IO) {
         // Ссылки из избранного/истории со старым доменом переписываем на актуальное зеркало.
-        val video = mirrors.rewriteUrl(adapter.id, original.watchUrl).let { if (it == original.watchUrl) original else original.copy(watchUrl = it, playerPageUrl = mirrors.rewriteUrl(adapter.id, original.playerPageUrl)) }
+        val video0 = mirrors.rewriteUrl(adapter.id, original.watchUrl).let { if (it == original.watchUrl) original else original.copy(watchUrl = it, playerPageUrl = mirrors.rewriteUrl(adapter.id, original.playerPageUrl)) }
+        // Порталы (VK/OK/Rutube): вместо страницы-SPA стартуем со встраиваемого плеера.
+        val video = if (adapter.id.startsWith("portal-")) video0.copy(watchUrl = pro.noodle.mobile.core.portal.PortalHosts.playbackEntry(video0.watchUrl)) else video0
         if (!isStaticEntryAllowed(video.watchUrl, adapter)) {
             diagnostics.recordPlayback(adapter.id, video.watchUrl, "", "entry_blocked", "PLAYBACK_ENTRY_BLOCKED")
             return@withContext PlaybackLoadResult(

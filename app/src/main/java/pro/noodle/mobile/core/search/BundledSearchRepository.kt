@@ -233,8 +233,9 @@ class BundledSearchRepository(
             ).firstNotNullOfOrNull { re -> EngineParsing.first(net.text, re).takeIf { it.isNotBlank() } }.orEmpty()
             if (raw.isBlank()) "" else EngineParsing.absolute(raw.replace("\\/", "/"), pageUrl)
         }
+        val genericTitle = Regex("^(?:vk\\s*видео|вконтакте|vk|видео|ok\\.ru|одноклассники|rutube|mail\\.ru.*)$", RegexOption.IGNORE_CASE).matches(title.trim())
         return SearchBatch(listOf(v.copy(
-            title = title.ifBlank { v.title },
+            title = if (genericTitle) v.title else title.ifBlank { v.title },
             thumbnailUrl = normalizeAllowed(thumb, a, allowBlank = true, baseUrl = originOf(net.finalUrl, a.baseUrl)).orEmpty(),
         )), batch.errors)
     }
@@ -248,24 +249,28 @@ class BundledSearchRepository(
             listOf(SourceSearchError("direct-url", "Прямая ссылка", decision.errorCode, decision.reason)),
         )
         val host = runCatching { URI(decision.normalizedUrl).host.orEmpty() }.getOrDefault("")
+        val portal = pro.noodle.mobile.core.portal.PortalHosts.match(decision.normalizedUrl)
         val adapter = adapters.firstOrNull { a -> a.allowedHosts.isEmpty() || UrlPolicy.isHostAllowed(host, a.allowedHosts) }
+            ?: portal?.adapter
             ?: return SearchBatch(
                 emptyList(),
                 listOf(SourceSearchError("direct-url", "Прямая ссылка", "DIRECT_URL_SOURCE_NOT_FOUND", "Для этого домена нет включённого SNP.")),
             )
-        val id = decision.normalizedUrl.substringBefore('?').trimEnd('/').substringAfterLast('/')
+        val usePortal = portal != null && adapter.id == portal.adapter.id
+        val watch = if (usePortal) portal!!.canonicalUrl else decision.normalizedUrl
+        val id = if (usePortal) portal!!.cardId else decision.normalizedUrl.substringBefore('?').trimEnd('/').substringAfterLast('/')
             .ifBlank { decision.normalizedUrl.hashCode().toUInt().toString(16) }
         return SearchBatch(
             listOf(
                 VideoItem(
                     id = "${adapter.id}|$id",
                     remoteId = id,
-                    watchUrl = decision.normalizedUrl,
-                    title = id.replace(Regex("\\.(?:html?|php|aspx?)$", RegexOption.IGNORE_CASE), "").replace(Regex("[-_]\\d+$"), "").replace('-', ' ').replace('_', ' '),
+                    watchUrl = watch,
+                    title = if (usePortal) "${adapter.name} · $id" else id.replace(Regex("\\.(?:html?|php|aspx?)$", RegexOption.IGNORE_CASE), "").replace(Regex("[-_]\\d+$"), "").replace('-', ' ').replace('_', ' '),
                     sourceName = pro.noodle.mobile.core.source.SourceNames.short(adapter.name, adapter.baseUrl),
                     sourceBaseUrl = adapter.baseUrl,
                     sourceEngine = adapter.engine,
-                    playerPageUrl = decision.normalizedUrl,
+                    playerPageUrl = watch,
                     favoriteKey = "${adapter.id}|$id",
                 ),
             ),
@@ -275,6 +280,7 @@ class BundledSearchRepository(
 
     /** Existing favorite/history items may still resolve after the source is disabled for search. */
     fun adapterFor(video: VideoItem): AdapterDefinition? {
+        if (video.id.startsWith("portal-")) pro.noodle.mobile.core.portal.PortalHosts.byId(video.id.substringBefore('|'))?.let { return it }
         val adapters = allAdapters()
         // Two SNPs may share the same site. The card's ID identifies the actual provider.
         val sourceId = video.id.substringBefore('|').takeIf { '|' in video.id }.orEmpty()
