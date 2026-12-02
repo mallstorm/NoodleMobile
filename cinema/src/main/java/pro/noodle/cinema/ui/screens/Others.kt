@@ -1,5 +1,7 @@
 package pro.noodle.cinema.ui.screens
 
+import pro.noodle.cinema.ui.common.CI
+
 import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,7 +95,7 @@ fun SourcesScreen(vm: SourcesVM, onStudio: () -> Unit = {}) {
             Button({ picker.launch(arrayOf("application/json", "text/plain", "*/*")) }, colors = ButtonDefaults.buttonColors(containerColor = C.Accent, contentColor = androidx.compose.ui.graphics.Color(0xFF1B1203))) {
                 Icon(Icons.Filled.Add, null); Text("Добавить адаптер (SNP)", fontWeight = FontWeight.Bold)
             }
-            OutlinedButton(onStudio, Modifier.padding(top = 6.dp)) { Icon(Icons.Filled.AutoAwesome, null, tint = C.Accent); Spacer(Modifier.width(6.dp)); Text("Cinema Studio — создать адаптер для сайта", color = C.Text) }
+            OutlinedButton(onStudio, Modifier.padding(top = 6.dp)) { Icon(CI.AutoAwesome, null, tint = C.Accent); Spacer(Modifier.width(6.dp)); Text("Cinema Studio — создать адаптер для сайта", color = C.Text) }
             vm.message?.let { Text(it, color = C.Accent, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
         }
         items(adapters, key = { it.id }) { a ->
@@ -105,7 +107,7 @@ fun SourcesScreen(vm: SourcesVM, onStudio: () -> Unit = {}) {
                             Text(a.name, color = C.Text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                             Text("v${a.version} · контракт ${a.contractVersion} · ${if (a.builtIn) "встроенный" else "импортирован"}", color = C.Muted, fontSize = 12.sp)
                         }
-                        IconToggleButton(a.id in followed, { vm.follow(a.id, it) }) { Icon(if (a.id in followed) Icons.Filled.Notifications else Icons.Filled.NotificationsNone, "Следить за новинками", tint = if (a.id in followed) C.Accent else C.Muted) }
+                        IconToggleButton(a.id in followed, { vm.follow(a.id, it) }) { Icon(if (a.id in followed) Icons.Filled.Notifications else CI.NotificationsNone, "Следить за новинками", tint = if (a.id in followed) C.Accent else C.Muted) }
                         Switch(s?.enabled ?: false, { vm.toggle(a.id, it) }, Modifier.scale(0.75f), colors = SwitchDefaults.colors(checkedTrackColor = C.Accent))
                     }
                     Text("Записей: ${s?.itemCount ?: 0}" + (s?.lastSyncAt?.let { " · обновлено ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))}" } ?: " · ещё не синхронизирован"), color = C.Muted, fontSize = 12.sp)

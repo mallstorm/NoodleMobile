@@ -1,5 +1,7 @@
 package pro.noodle.cinema.studio
 
+import pro.noodle.cinema.ui.common.CI
+
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.*
@@ -44,18 +46,18 @@ fun StudioScreen(vm: StudioVM, onClose: () -> Unit, onSaved: () -> Unit) {
             ElevatedCard(Modifier.fillMaxWidth(), colors = CardDefaults.elevatedCardColors(containerColor = C.Panel)) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (s.connected) Icons.Outlined.CheckCircle else Icons.Outlined.CloudOff, null, tint = C.Accent)
+                        Icon(if (s.connected) Icons.Outlined.CheckCircle else CI.CloudOff, null, tint = C.Accent)
                         Spacer(Modifier.width(7.dp))
                         Column(Modifier.weight(1f)) {
                             Text(if (s.connected) "${s.provider.title} подключён" else "${s.provider.title} не подключён", color = C.Text, fontWeight = FontWeight.SemiBold)
                             if (s.account.isNotBlank()) Text(s.account, color = C.Muted, fontSize = 12.sp)
                         }
                         if (s.connected) TextButton(vm::disconnect, enabled = !s.authBusy) { Text("Выйти", color = C.Link) }
-                        else Button(vm::login, enabled = !s.authBusy, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Icon(Icons.Outlined.Login, null); Spacer(Modifier.width(5.dp)); Text("Войти") }
+                        else Button(vm::login, enabled = !s.authBusy, colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Icon(CI.Login, null); Spacer(Modifier.width(5.dp)); Text("Войти") }
                     }
                     if (s.loginUrl.isNotBlank()) {
                         if (s.loginCode.isNotBlank()) Text("Код: ${s.loginCode}", color = C.Text, fontWeight = FontWeight.SemiBold)
-                        OutlinedButton({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.loginUrl))) } }) { Icon(Icons.Outlined.OpenInBrowser, null); Spacer(Modifier.width(5.dp)); Text("Открыть страницу входа") }
+                        OutlinedButton({ runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(s.loginUrl))) } }) { Icon(CI.OpenInBrowser, null); Spacer(Modifier.width(5.dp)); Text("Открыть страницу входа") }
                     }
                     if (s.connected) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -72,7 +74,7 @@ fun StudioScreen(vm: StudioVM, onClose: () -> Unit, onSaved: () -> Unit) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(vm::generate, enabled = !s.busy && !s.authBusy && s.url.isNotBlank(),
-                colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Icon(Icons.Outlined.Science, null); Spacer(Modifier.width(5.dp)); Text("Создать адаптер") }
+                colors = ButtonDefaults.buttonColors(containerColor = C.Accent)) { Icon(CI.Science, null); Spacer(Modifier.width(5.dp)); Text("Создать адаптер") }
         }
         if (s.busy || s.authBusy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Panel)
         if (s.message.isNotBlank()) Text(s.message, color = C.Accent, fontSize = 13.sp)

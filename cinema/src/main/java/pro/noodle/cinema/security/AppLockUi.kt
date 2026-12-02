@@ -1,5 +1,7 @@
 package pro.noodle.cinema.security
 
+import pro.noodle.cinema.ui.common.CI
+
 import android.content.Context
 import android.content.pm.PackageManager
 import android.hardware.biometrics.BiometricPrompt
@@ -9,8 +11,6 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Fingerprint
-import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,8 +63,8 @@ fun AppLockGate(settings: CinemaSettings, onUnlocked: () -> Unit) {
         ) {
             Icon(
                 when (settings.lockMode) {
-                    "biometric" -> Icons.Outlined.Fingerprint
-                    "pattern" -> Icons.Outlined.Gesture
+                    "biometric" -> CI.Fingerprint
+                    "pattern" -> CI.Gesture
                     else -> Icons.Outlined.Lock
                 },
                 null,
@@ -104,7 +104,7 @@ fun AppLockGate(settings: CinemaSettings, onUnlocked: () -> Unit) {
                         showBiometricPrompt(context, onUnlocked) { error = it }
                     },
                 ) {
-                    Icon(Icons.Outlined.Fingerprint, null)
+                    Icon(CI.Fingerprint, null)
                     Spacer(Modifier.width(8.dp))
                     Text("Повторить")
                 }

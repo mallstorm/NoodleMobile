@@ -44,8 +44,7 @@ jobs:
           fi
       - name: Unit tests, lint, debug APK
         run: gradle :cinema:testDebugUnitTest :cinema:lintDebug :cinema:assembleDebug --no-daemon --stacktrace
-      - name: Release APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
+      - name: Release APK (R8-shrunk, arm64-v8a)
         run: gradle :cinema:assembleRelease --no-daemon --stacktrace
       - name: Test summary
         if: always()
@@ -64,7 +63,7 @@ jobs:
         if: success()
         run: |
           mkdir -p dist
-          for f in cinema/build/outputs/apk/debug/*.apk cinema/build/outputs/apk/release/*.apk; do [ -f "$f" ] && cp "$f" "dist/Noodle-Mobile-Pro-Cinema-Edition-1.0.0-alpha01-$(basename "$(dirname "$f")").apk"; done
+          for f in cinema/build/outputs/apk/release/*.apk; do [ -f "$f" ] && cp "$f" "dist/Noodle-Mobile-Pro-Cinema-Edition-1.0.0-alpha01-$(basename "$(dirname "$f")").apk"; done
           cd dist && sha256sum *.apk | tee SHA256.txt
           echo "signing=$SIGNING"
           "$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner" verify --print-certs *.apk | head -20 || true
@@ -77,6 +76,7 @@ jobs:
           TAG=cinema-alpha-latest
           NOTES="Noodle Mobile Pro Cinema Edition 1.0.0-alpha01. Commit ${GITHUB_SHA}. Signing: ${SIGNING}. $(cat dist/SHA256.txt | tr '\n' ' ')"
           if gh release view "$TAG" >/dev/null 2>&1; then gh release edit "$TAG" --notes "$NOTES" --prerelease; else gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "Cinema Edition alpha (latest build)" --notes "$NOTES"; fi
+          gh release delete-asset "$TAG" Noodle-Mobile-Pro-Cinema-Edition-1.0.0-alpha01-debug.apk -y || true
           gh release upload "$TAG" dist/*.apk dist/SHA256.txt --clobber
       - uses: actions/upload-artifact@v7
         if: success()

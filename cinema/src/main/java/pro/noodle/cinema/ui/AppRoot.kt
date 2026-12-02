@@ -1,5 +1,7 @@
 package pro.noodle.cinema.ui
 
+import pro.noodle.cinema.ui.common.CI
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -30,8 +32,8 @@ import pro.noodle.cinema.ui.theme.CinemaTheme
 
 private data class Tab(val route: String, val title: String, val icon: ImageVector)
 private val tabs = listOf(
-    Tab("home", "Главная", Icons.Outlined.Home), Tab("catalog", "Каталог", Icons.Outlined.GridView), Tab("sources", "Источники", Icons.Outlined.Layers),
-    Tab("downloads", "Загрузки", Icons.Outlined.Download), Tab("library", "Библиотека", Icons.Outlined.FolderOpen), Tab("settings", "Настройки", Icons.Outlined.Settings),
+    Tab("home", "Главная", Icons.Outlined.Home), Tab("catalog", "Каталог", CI.GridView), Tab("sources", "Источники", CI.Layers),
+    Tab("downloads", "Загрузки", CI.Download), Tab("library", "Библиотека", CI.FolderOpen), Tab("settings", "Настройки", Icons.Outlined.Settings),
 )
 
 @Composable

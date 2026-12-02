@@ -1,5 +1,7 @@
 package pro.noodle.cinema.ui.screens
 
+import pro.noodle.cinema.ui.common.CI
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -159,8 +161,8 @@ fun DetailsScreen(vm: DetailsVM, onBack: () -> Unit, onOpenSource: () -> Unit, o
                         Icon(Icons.Filled.PlayArrow, null); Text(label, fontWeight = FontWeight.Bold)
                     }
                     ToggleBtn("Избранное", "favorite" in lists, Icons.Outlined.FavoriteBorder, Icons.Filled.Favorite) { vm.toggle("favorite") }
-                    ToggleBtn("Позже", "watch_later" in lists, Icons.Outlined.BookmarkBorder, Icons.Filled.Bookmark) { vm.toggle("watch_later") }
-                    if (isSeries) ToggleBtn("Сериал", "saved_series" in lists, Icons.Outlined.AddCircleOutline, Icons.Filled.CheckCircle) { vm.toggle("saved_series") }
+                    ToggleBtn("Позже", "watch_later" in lists, CI.BookmarkBorder, CI.Bookmark) { vm.toggle("watch_later") }
+                    if (isSeries) ToggleBtn("Сериал", "saved_series" in lists, CI.AddCircleOutline, Icons.Filled.CheckCircle) { vm.toggle("saved_series") }
                 }
                 if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Panel)
                 vm.problems.forEach { Text(it, color = Color(0xFFFFB4A9), fontSize = 12.sp) }
@@ -185,7 +187,7 @@ fun DetailsScreen(vm: DetailsVM, onBack: () -> Unit, onOpenSource: () -> Unit, o
                             val meta = listOfNotNull(e.airDate, e.voiceover, if (e.derived) "по счётчику источника" else null, if (e.special) "спецвыпуск" else null)
                             if (meta.isNotEmpty()) Text(meta.joinToString(" · "), color = C.Muted, fontSize = 11.sp)
                         }
-                        IconButton({ vm.watched(e.seasonNumber, e.number, !w) }) { Icon(if (w) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircleOutline, "Просмотрено", tint = if (w) C.Accent else C.Muted) }
+                        IconButton({ vm.watched(e.seasonNumber, e.number, !w) }) { Icon(if (w) Icons.Filled.CheckCircle else CI.CheckCircleOutline, "Просмотрено", tint = if (w) C.Accent else C.Muted) }
                     }
                 }
             }

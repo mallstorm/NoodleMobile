@@ -1,5 +1,7 @@
 package pro.noodle.cinema.ui.screens
 
+import pro.noodle.cinema.ui.common.CI
+
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -34,8 +36,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val catIcons: Map<String, ImageVector> = mapOf(
-    "movies" to Icons.Outlined.Movie, "series" to Icons.Outlined.Tv, "animation" to Icons.Outlined.Animation, "anime" to Icons.Outlined.AutoAwesome,
-    "dorama" to Icons.Outlined.TheaterComedy, "documentary" to Icons.Outlined.Videocam, "tvshow" to Icons.Outlined.OndemandVideo,
+    "movies" to CI.Movie, "series" to CI.Tv, "animation" to CI.Animation, "anime" to CI.AutoAwesome,
+    "dorama" to CI.TheaterComedy, "documentary" to CI.Videocam, "tvshow" to CI.OndemandVideo,
 )
 
 @Composable
@@ -56,7 +58,7 @@ fun HomeScreen(vm: HomeVM, onOpen: (Long) -> Unit, onCategory: (String?) -> Unit
             }
         }
         val cats = vm.categories
-        val tiles = cats.map { Triple(it.id, it.title, catIcons[it.id] ?: Icons.Outlined.Movie) } + Triple<String?, String, ImageVector>(null, "Все жанры", Icons.Outlined.GridView)
+        val tiles = cats.map { Triple(it.id, it.title, catIcons[it.id] ?: CI.Movie) } + Triple<String?, String, ImageVector>(null, "Все жанры", CI.GridView)
         Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             tiles.chunked(4).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -140,7 +142,7 @@ fun EpisodeRow(r: ReleaseRow, onOpen: (Long) -> Unit) {
                 r.publishedAt?.let { Text(dayLabel(it), color = C.Muted, fontSize = 11.sp) }
                 r.voiceover?.let { Text(it, color = C.Muted, fontSize = 13.sp, maxLines = 1) }
             }
-            Icon(Icons.Outlined.PlayCircle, null, tint = C.Text, modifier = Modifier.padding(end = 8.dp).size(26.dp))
+            Icon(CI.PlayCircle, null, tint = C.Text, modifier = Modifier.padding(end = 8.dp).size(26.dp))
         }
     }
 }

@@ -1,3 +1,11 @@
 -keep class pro.noodle.cinema.data.** { *; }
 -dontwarn org.jsoup.**
 -dontwarn okhttp3.internal.platform.**
+
+-keep class pro.noodle.cinema.monitor.SourceMaintenanceWorker { *; }
+-keep class pro.noodle.cinema.sync.SyncWorker { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
