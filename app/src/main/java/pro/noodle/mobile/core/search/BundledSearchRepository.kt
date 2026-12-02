@@ -89,8 +89,11 @@ class BundledSearchRepository(
             .map { portal ->
                 async {
                     try {
-                        withTimeoutOrNull(PORTAL_SEARCH_TIMEOUT_MS) { portalSearch.search(portal, query, page, maxPerSource) }
+                        val r = withTimeoutOrNull(PORTAL_SEARCH_TIMEOUT_MS) { portalSearch.search(portal, query, page, maxPerSource) }
                             ?: (emptyList<VideoItem>() to SourceSearchError(portal.id, portal.name, "SEARCH_TIMEOUT", "${portal.name} не ответил вовремя."))
+                        if (page < 0) pro.noodle.mobile.core.portal.PortalPrefs.setStatus(appContext, portal.id,
+                            if (r.first.isNotEmpty()) "последний поиск: найдено ${r.first.size}" else "последний поиск: ${r.second?.message ?: "ничего не найдено"}")
+                        r
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (e: Exception) {

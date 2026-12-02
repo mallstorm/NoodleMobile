@@ -18,6 +18,8 @@ object PortalPrefs {
     private fun prefs(c: Context) = c.applicationContext.getSharedPreferences("noodle_portals", Context.MODE_PRIVATE)
     fun enabled(c: Context, id: String) = prefs(c).getBoolean("on_$id", true)
     fun setEnabled(c: Context, id: String, on: Boolean) { prefs(c).edit().putBoolean("on_$id", on).apply() }
+    fun status(c: Context, id: String): String = prefs(c).getString("status_$id", "").orEmpty()
+    fun setStatus(c: Context, id: String, text: String) { prefs(c).edit().putString("status_$id", text.take(400)).apply() }
 }
 
 /**
@@ -66,6 +68,10 @@ class PortalSearch(private val context: Context, private val http: SecureHttpCli
             }.distinctBy { it.watchUrl.lowercase() }.let { ServiceCardFilter.filterBatch(it) }.take(max.coerceAtLeast(1))
             if (items.isNotEmpty()) { backoffUntil.remove(a.id); return items to null }
             val low = res.html.lowercase()
+            val title = Regex("<title[^>]*>(.*?)</title>", RegexOption.IGNORE_CASE).find(res.html)?.groupValues?.get(1)?.trim().orEmpty()
+            val anchors = Regex("<a\\b").findAll(res.html).count()
+            lastErr = "страница ${res.finalUrl.ifBlank { url }.take(70)}; DOM ${res.html.length} симв.; ссылок ${anchors}; заголовок «${title.take(60)}»"
+
             if (("войти" in low || "log in" in low || "sign in" in low) && ("пароль" in low || "password" in low || "телефон" in low)) login = true
         }
         backoffUntil[a.id] = System.currentTimeMillis() + 10 * 60_000L

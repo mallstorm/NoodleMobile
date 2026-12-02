@@ -738,7 +738,11 @@ private fun PortalToggles() {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(on, { on = it; pro.noodle.mobile.core.portal.PortalPrefs.setEnabled(ctx, p.id, it) })
                 Spacer(Modifier.width(8.dp))
-                Text(p.name)
+                Column {
+                    Text(p.name)
+                    val st = pro.noodle.mobile.core.portal.PortalPrefs.status(ctx, p.id)
+                    if (st.isNotBlank()) Text(st, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }

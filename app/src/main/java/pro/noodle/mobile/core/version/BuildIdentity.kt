@@ -2,7 +2,7 @@ package pro.noodle.mobile.core.version
 
 /** Runtime identity kept separate from SNP compatibility level. */
 object BuildIdentity {
-    const val VERSION_NAME = "0.33.0"
+    const val VERSION_NAME = "0.33.1"
     const val VERSION_CODE = 310300
     const val SNP_COMPATIBILITY_VERSION = "1.9.0"
     /**

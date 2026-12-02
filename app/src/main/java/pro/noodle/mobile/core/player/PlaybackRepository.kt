@@ -74,7 +74,8 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         // wildcard hosts and never allow HTTP/private addresses. This handles rotating CDN/iframe
         // domains without turning the SNP policy into an unrestricted network client.
         val discoveredHosts = linkedSetOf<String>()
-        val page = fetchWithSafeDiscoveredRedirects(video.watchUrl, adapter, discoveredHosts)
+        val page = (if (adapter.id == "portal-rutube") pro.noodle.mobile.core.portal.PortalHosts.rutubePage(http, video.watchUrl).takeIf { it.success || it.errorCode == "RUTUBE_UNAVAILABLE" } else null)
+            ?: fetchWithSafeDiscoveredRedirects(video.watchUrl, adapter, discoveredHosts)
         var initialText = page.text
         var initialUrl = page.finalUrl.ifBlank { video.watchUrl }
         var usedWeb = false

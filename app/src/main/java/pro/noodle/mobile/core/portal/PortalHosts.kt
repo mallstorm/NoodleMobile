@@ -92,4 +92,29 @@ object PortalHosts {
             else -> url
         }
     }
+
+    /**
+     * Rutube отдаёт ссылку на HLS через публичный API плеера (страница ролика — SPA без потока в HTML).
+     * Возвращает «страницу» с готовым <source>, которую дальше разбирает обычный конвейер.
+     */
+    suspend fun rutubePage(http: pro.noodle.mobile.core.network.SecureHttpClient, watchUrl: String): pro.noodle.mobile.core.network.TextFetchResult {
+        val id = match(watchUrl)?.takeIf { it.adapter.id == "portal-rutube" }?.cardId
+            ?: return pro.noodle.mobile.core.network.TextFetchResult(false, watchUrl, errorCode = "RUTUBE_BAD_URL", errorMessage = "Не удалось определить ролик Rutube.")
+        val api = "https://rutube.ru/api/play/options/$id/?no_404=true&referer=https%3A%2F%2Frutube.ru%2F&pver=v2&client=wdp"
+        val net = http.fetchText(api, pro.noodle.mobile.core.network.NetworkPolicy(listOf("rutube.ru", "*.rutube.ru"), allowCookies = false), "portal-rutube")
+        if (!net.success) return net
+        val json = runCatching { org.json.JSONObject(net.text) }.getOrNull()
+            ?: return pro.noodle.mobile.core.network.TextFetchResult(false, api, errorCode = "RUTUBE_BAD_JSON", errorMessage = "Rutube вернул неожиданный ответ.")
+        val balancer = json.optJSONObject("video_balancer")
+        val m3u8 = (balancer?.optString("m3u8").orEmpty().ifBlank { balancer?.optString("default").orEmpty() }).replace("\\/", "/")
+        if (m3u8.isBlank()) {
+            val why = json.optString("detail").ifBlank { json.optString("message") }.ifBlank { "видео недоступно (возрастное, закрытое или только для вашего региона)" }
+            return pro.noodle.mobile.core.network.TextFetchResult(false, api, errorCode = "RUTUBE_UNAVAILABLE", errorMessage = "Rutube: $why")
+        }
+        val title = json.optString("title").replace("<", "").replace(">", "")
+        val poster = json.optString("thumbnail_url")
+        val html = "<html><head><title>$title</title>" + (if (poster.isNotBlank()) "<meta property=\"og:image\" content=\"$poster\">" else "") +
+            "</head><body><video poster=\"$poster\"><source src=\"$m3u8\" type=\"application/x-mpegURL\"></video></body></html>"
+        return pro.noodle.mobile.core.network.TextFetchResult(true, "https://rutube.ru/video/$id/", 200, "text/html", html)
+    }
 }
