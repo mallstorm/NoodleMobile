@@ -125,31 +125,40 @@ internal fun PlayerVideoSurface(
             if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)) else Modifier
         )
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    this.player = player
-                    pro.noodle.mobile.core.similar.PlayerFrameHolder.view = java.lang.ref.WeakReference(this)
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    keepScreenOn = true
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                }
-            },
-            update = {
-                it.player = player
-                it.scaleX = if (PlayerChromeState.mirrored) -1f else 1f
-                it.resizeMode = when (aspectMode) {
-                    1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
+        // SurfaceView не умеет зеркалиться (отрицательный scale игнорируется), поэтому в режиме
+        // отражения плеер пересоздаётся на TextureView, у которого view-трансформации работают.
+        val mirrored = PlayerChromeState.mirrored
+        key(mirrored) {
+            AndroidView(
+                factory = { ctx ->
+                    val pv = if (mirrored) {
+                        android.view.LayoutInflater.from(ctx).inflate(pro.noodle.mobile.R.layout.player_view_texture, null, false) as PlayerView
+                    } else PlayerView(ctx)
+                    pv.apply {
+                        this.player = player
+                        pro.noodle.mobile.core.similar.PlayerFrameHolder.view = java.lang.ref.WeakReference(this)
+                        useController = false
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        keepScreenOn = true
+                        scaleX = if (mirrored) -1f else 1f
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                    }
+                },
+                update = {
+                    it.player = player
+                    it.scaleX = if (mirrored) -1f else 1f
+                    it.resizeMode = when (aspectMode) {
+                        1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                        2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         // Gestures: tap = controls, double tap left/right = ∓10 s, horizontal swipe = seek with preview,
         // vertical swipe left = brightness, right = volume.
