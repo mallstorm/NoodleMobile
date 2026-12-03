@@ -1,0 +1,17 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): false
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=NoodleMobile, O=mallstorm
+Signer #1 certificate SHA-256 digest: 50cb68235b38c809a5bfb22a1736d7d4b30279db08844672a0dbada3cee85368
+Signer #1 certificate SHA-1 digest: 458c5e7fb6c39604bbfeb70af6552c829a8d8a35
+Signer #1 certificate MD5 digest: 95f899d3d1bb7740a873b7e1b8954549
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 4096
+Signer #1 public key SHA-256 digest: 6c35e5874d33efa62f01f6fd8ed2fe3572cf29cdd5c558768c4f7d630d28e063
+Signer #1 public key SHA-1 digest: 648cab4379e47dd9b861b22078c881fa1683e655
+Signer #1 public key MD5 digest: 91c48ad0a1c06b3fc98941d170c185b0
