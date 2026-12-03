@@ -77,7 +77,7 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
     val isFollowed = activeSession.sourceKey in appSettings.followedSources
 
     DisposableEffect(Unit) {
-        onDispose { ioScope.cancel() }
+        onDispose { ioScope.cancel(); PlayerChromeState.mirrored = false }
     }
 
     var message by remember { mutableStateOf("") }

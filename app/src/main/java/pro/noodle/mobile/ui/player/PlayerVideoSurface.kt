@@ -141,6 +141,7 @@ internal fun PlayerVideoSurface(
             },
             update = {
                 it.player = player
+                it.scaleX = if (PlayerChromeState.mirrored) -1f else 1f
                 it.resizeMode = when (aspectMode) {
                     1 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     2 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -278,6 +279,10 @@ internal fun PlayerVideoSurface(
                 }
                 Spacer(Modifier.weight(1f))
                 if (!locked) {
+                    IconButton(onClick = {
+                        PlayerChromeState.mirrored = !PlayerChromeState.mirrored
+                        gestureLabel = if (PlayerChromeState.mirrored) "Отражено по горизонтали" else "Обычная ориентация"; gestureTick++
+                    }) { Icon(Icons.Outlined.Flip, "Отразить видео", tint = if (PlayerChromeState.mirrored) MaterialTheme.colorScheme.tertiary else Color.White) }
                     IconButton(onClick = {
                         aspectMode = (aspectMode + 1) % 3
                         gestureLabel = when (aspectMode) { 1 -> "Растянуть"; 2 -> "Обрезать по экрану"; else -> "По размеру" }; gestureTick++

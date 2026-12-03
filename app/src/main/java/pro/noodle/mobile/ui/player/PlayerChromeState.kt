@@ -11,4 +11,6 @@ import androidx.compose.runtime.setValue
  */
 object PlayerChromeState {
     var fullscreen by mutableStateOf(false)
+    /** Зеркальное отражение картинки по горизонтали — только внутри плеера. */
+    var mirrored by mutableStateOf(false)
 }
