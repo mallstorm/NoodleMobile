@@ -161,6 +161,8 @@ sealed interface PlaybackOption {
     /** Official page/player of the source; opened in the browser. */
     data class External(
         val url: String, val label: String, override val quality: String? = null, override val voiceover: String? = null,
+        /** Do not resolve media or open WebView; open the exact official link instead. */
+        val browserOnly: Boolean = false,
     ) : PlaybackOption
 }
 data class PlaybackOptions(val options: List<PlaybackOption>)

@@ -16,7 +16,7 @@ data class SiteAnalysis(
     val samples: List<Sample>, val posterHosts: Set<String>, val cardHtml: List<String>, val searchFormHtml: String?, val notes: List<String>,
 )
 
-data class DetailInfo(val descriptionSelector: String?, val streamRegex: String?, val streamHost: String?, val notes: List<String>)
+data class DetailInfo(val descriptionSelector: String?, val streamRegex: String?, val streamHost: String?, val notes: List<String>, val series: JSONObject? = null)
 
 /** Local (no AI) analysis of a site: repeated-card detection, search-route discovery, pagination, known-engine hints, stream detection. */
 object SiteAnalyzer {
@@ -119,7 +119,33 @@ object SiteAnalyzer {
             if (url.startsWith("https://") && host != null && baseDomain(host) == base) regex = STREAM_REGEX
             else notes.add("Прямой поток найден на стороннем/небезопасном адресе (${host ?: "?"}) — он не добавлен; доступно только внешнее воспроизведение.")
         } else notes.add("Прямой поток (m3u8/mpd/mp4) в разметке страницы не найден — воспроизведение будет через официальную страницу.")
-        return DetailInfo(desc, regex, host, notes)
+        val series = detectSeries(doc)
+        if (series != null) notes.add("В разметке найдены явные номера сезонов и серий. Черновик проверит их отдельно.")
+        return DetailInfo(desc, regex, host, notes, series)
+    }
+
+    /** Infer only explicit semantic groups, never number episodes by DOM position. */
+    private fun detectSeries(doc: Element): JSONObject? {
+        val seasonAttrs = listOf("data-season-number", "data-season")
+        val episodeAttrs = listOf("data-episode-number", "data-episode")
+        val seasonTitles = listOf("[data-season-title]", ".season-title")
+        val episodeTitles = listOf("[data-episode-title]", ".episode-title")
+        fun valid(row: Element, attr: String, min: Int) = row.attr(attr).toIntOrNull()?.let { it in min..9999 } == true
+        for (sa in seasonAttrs) for (ea in episodeAttrs) {
+            val groups = doc.select("[$sa]:has([$ea])").take(100)
+                .filter { s -> valid(s, sa, 0) && s.select("[$ea]").any { valid(it, ea, 1) } }
+            if (groups.isEmpty() || groups.size != doc.select("[$sa]").size) continue
+            val rows = groups.flatMap { it.select("[$ea]").take(100).filter { ep -> valid(ep, ea, 1) } }
+            if (rows.isEmpty()) continue
+            fun section(attr: String, elements: List<Element>, titles: List<String>, episode: Boolean): JSONObject =
+                JSONObject().put("item", "[$attr]").put("numberAttr", attr).apply {
+                    titles.firstOrNull { sel -> elements.all { !it.selectFirst(sel)?.text().isNullOrBlank() } }?.let { put("title", it) }
+                    if (episode && elements.all { it.`is`("a[href]") }) put("link", "a[href]")
+                }
+            return JSONObject().put("seasons", section(sa, groups, seasonTitles, false))
+                .put("episodes", section(ea, rows, episodeTitles, true))
+        }
+        return null
     }
 
     const val STREAM_REGEX = """(https://[^"'\s<>\\]+?\.(?:m3u8|mpd|mp4)[^"'\s<>\\]*)"""
@@ -140,6 +166,7 @@ object SiteAnalyzer {
         o.put("list", sel(a.listUrlTemplate))
         a.searchUrlTemplate?.let { o.put("search", sel(it)) }
         detail?.descriptionSelector?.let { o.put("detail", JSONObject().put("description", it)) }
+        detail?.series?.let { o.put("series", it) }
         detail?.streamRegex?.let { o.put("stream", JSONObject().put("regex", it).put("downloadable", false)) }
         return o
     }

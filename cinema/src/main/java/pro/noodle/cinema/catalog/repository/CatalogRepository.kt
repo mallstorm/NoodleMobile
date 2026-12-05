@@ -203,6 +203,7 @@ class CatalogRepository(val db: CinemaDatabase, private val clock: () -> Long = 
         }
         val c = content.get(cid)!!
         content.update(c.copy(
+            kind = if (c.kind == "UNKNOWN") i.kind?.name ?: c.kind else c.kind,
             title = if (src.sourceContentsOf(cid).size <= 1) i.title else c.title,
             normTitle = if (src.sourceContentsOf(cid).size <= 1) TextNorm.normalize(i.title) else c.normTitle,
             originalTitle = i.originalTitle ?: c.originalTitle,

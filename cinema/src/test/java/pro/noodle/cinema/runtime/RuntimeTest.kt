@@ -142,6 +142,21 @@ class SyncEngineTest {
         assertFalse(registry.remove("cinema.kinobox")) // built-ins can't be removed
     }
 
+    @Test fun declarativeSeriesPopulatesTheExistingRoomEpisodeScreenModel() = runBlocking {
+        registry.load()
+        fetchers["demo.series"] = PageFetcher(mapOf("$SERIES_HOST/catalog" to SERIES_ITEMS, "$SERIES_HOST/show" to SERIES_DETAIL))
+        registry.importSnp(seriesPackage().toString().toByteArray())
+        val sync = SyncEngine(registry, repo, db)
+        val report = sync.syncSource("demo.series", SyncMode.INITIAL)
+        assertTrue(report.errors.toString(), report.ok)
+        val item = repo.catalog(CatalogFilter(), 1, 10).single { it.title == "Синий берег" }
+        assertEquals("UNKNOWN", item.kind)
+        assertTrue(sync.refreshTitle(item.id).isEmpty())
+        assertEquals("SERIES", db.content().get(item.id)?.kind)
+        assertEquals(listOf(1, 2), db.series().seasonsNow(item.id).map { it.number })
+        assertEquals("Встреча", db.series().episode(item.id, 2, 2)?.title)
+    }
+
     @Test fun oneFailingSourceDoesNotBlockTheOthers() = runBlocking {
         registry.load()
         fetchers["demo.site"] = PageFetcher(mapOf("https://films.example/catalog?page=1" to """<div class=card><a href="/m/1"><span class=t>Живой</span></a></div>"""))

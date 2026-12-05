@@ -3,6 +3,7 @@ package pro.noodle.cinema.adapters.runtime
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import pro.noodle.cinema.adapters.contract.*
 import pro.noodle.cinema.adapters.guarded
 import pro.noodle.cinema.core.net.HttpFetcher
@@ -17,7 +18,7 @@ import java.security.MessageDigest
 data class Selectors(val url: String, val item: String, val link: String, val title: String, val poster: String? = null, val year: String? = null, val next: String? = null)
 data class SnpSpec(
     val manifest: CinemaAdapterManifest, val list: Selectors?, val search: Selectors?,
-    val detailDescription: String?, val raw: String, val stream: StreamSpec? = null,
+    val detailDescription: String?, val raw: String, val stream: StreamSpec? = null, val series: SeriesSpec? = null,
 )
 
 /** Direct stream discovery on the title page: first https URL matching [regex] (group 1 or whole match) inside the allowed domains. */
@@ -61,9 +62,13 @@ object SnpImporter {
             try { Regex(rx) } catch (e: Exception) { throw SnpException("Некорректный regex потока") }
             StreamSpec(rx, st.optBoolean("downloadable", false))
         }
+        val series = if (!o.has("series")) null else SnpSeries.read(
+            o.optJSONObject("series") ?: throw SnpException("series должен быть объектом"), ::validateCss)
+        if (series != null && ContentKind.SERIES !in kinds) throw SnpException("Раздел series требует SERIES в kinds")
         val caps = buildSet {
             if (list != null) add(Capability.BROWSE); if (search != null) add(Capability.SEARCH)
-            if (o.optJSONObject("detail")?.optString("description").isNullOrEmpty().not()) add(Capability.DETAILS)
+            if (series != null || o.optJSONObject("detail")?.optString("description").isNullOrEmpty().not()) add(Capability.DETAILS)
+            if (series != null) { add(Capability.SEASONS); add(Capability.EPISODES) }
             add(Capability.PLAYBACK_EXTERNAL); if (stream != null) add(Capability.PLAYBACK_DIRECT)
         }
         val manifest = CinemaAdapterManifest(
@@ -73,7 +78,7 @@ object SnpImporter {
             limits = NetworkLimits(minIntervalMs = maxOf(1000L, o.optLong("minIntervalMs", 1500)), maxParallel = 1),
             packageSha256 = hash, builtIn = false,
         )
-        return SnpSpec(manifest, list, search, o.optJSONObject("detail")?.optString("description")?.takeIf { it.isNotEmpty() }, text, stream)
+        return SnpSpec(manifest, list, search, o.optJSONObject("detail")?.optString("description")?.takeIf { it.isNotEmpty() }, text, stream, series)
     }
 
     private fun strings(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
@@ -101,6 +106,9 @@ class DeclarativeAdapter(private val spec: SnpSpec, private val http: HttpFetche
     override val manifest = spec.manifest
     private val origin = spec.manifest.homepage.substringBefore("://") + "://" + spec.manifest.homepage.substringAfter("://").substringBefore('/')
 
+    private data class CachedTitle(val id: String, val fetchedAt: Long, val page: Document)
+    @Volatile private var cachedTitle: CachedTitle? = null
+
     override suspend fun healthCheck(): AdapterHealth {
         val t = System.currentTimeMillis()
         return try { val r = http.get(manifest.homepage); AdapterHealth(r.status == 200, System.currentTimeMillis() - t, "HTTP ${r.status}") }
@@ -118,7 +126,7 @@ class DeclarativeAdapter(private val spec: SnpSpec, private val http: HttpFetche
             val title = el.selectFirst(sel.title)?.text()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val poster = sel.poster?.let { p -> el.selectFirst(p)?.let { it.absUrl("src").ifEmpty { it.absUrl("data-src") } } }?.takeIf { it.startsWith("https://") }
             val year = sel.year?.let { Regex(it).find(el.text())?.let { m -> (m.groupValues.getOrNull(1) ?: m.value).toIntOrNull() } }
-            SourceItem(manifest.id, (u.rawPath ?: "/") + (u.rawQuery?.let { "?$it" } ?: ""), title, null, null, year, poster, null, listOfNotNull(categoryId), emptyList(), emptyList(), href)
+            SourceItem(manifest.id, (u.rawPath ?: "/") + (u.rawQuery?.let { "?$it" } ?: ""), title, null, manifest.contentKinds.singleOrNull(), year, poster, null, listOfNotNull(categoryId), emptyList(), emptyList(), href)
         }.distinctBy { it.contentId }
         val hasNext = sel.next?.let { doc.selectFirst(it) != null } ?: items.isNotEmpty()
         return CatalogPage(items, page, hasNext && items.isNotEmpty())
@@ -135,18 +143,78 @@ class DeclarativeAdapter(private val spec: SnpSpec, private val http: HttpFetche
     }
 
     override suspend fun getDetails(contentId: String): AdapterResult<ContentDetails> = guarded {
-        val css = spec.detailDescription ?: return@guarded AdapterResult.Unsupported(Capability.DETAILS, "Пакет не описывает карточку")
-        val url = origin + contentId
-        val doc = Jsoup.parse(http.get(url).body, url)
+        val css = spec.detailDescription
+        if (css == null && spec.series == null) return@guarded AdapterResult.Unsupported(Capability.DETAILS, "Пакет не описывает карточку")
+        val doc = if (spec.series != null) loadTitle(contentId) else {
+            val url = origin + contentId
+            Jsoup.parse(http.get(url).body, url)
+        }
+        val url = doc.location()
+        val seasons = spec.series?.let { SnpSeries.seasons(doc, it) }.orEmpty()
         val title = doc.selectFirst("h1")?.text()?.trim() ?: doc.title()
         AdapterResult.Success(ContentDetails(
-            SourceItem(manifest.id, contentId, title, pageUrl = url),
-            description = doc.selectFirst(css)?.text()?.trim()?.takeIf { it.isNotEmpty() },
+            SourceItem(manifest.id, contentId, title,
+                kind = if (seasons.isNotEmpty()) ContentKind.SERIES else manifest.contentKinds.singleOrNull(), pageUrl = url),
+            description = css?.let { doc.selectFirst(it)?.text()?.trim()?.takeIf(String::isNotEmpty) },
+            seasonCount = seasons.size.takeIf { it > 0 },
         ))
+    }
+
+    override suspend fun getSeasons(contentId: String): AdapterResult<List<Season>> = guarded {
+        val series = spec.series ?: return@guarded AdapterResult.Unsupported(Capability.SEASONS, "Пакет не описывает сезоны")
+        AdapterResult.Success(SnpSeries.seasons(loadTitle(contentId), series).map { it.value })
+    }
+
+    override suspend fun getEpisodes(contentId: String, seasonId: String): AdapterResult<List<Episode>> = guarded {
+        val series = spec.series ?: return@guarded AdapterResult.Unsupported(Capability.EPISODES, "Пакет не описывает серии")
+        val season = SnpSeries.seasons(loadTitle(contentId), series).firstOrNull { it.value.id == seasonId }
+            ?: return@guarded AdapterResult.Success(emptyList())
+        AdapterResult.Success(episodeRows(season, series).map { it.value })
+    }
+
+    private fun sameOrigin(raw: String): String? {
+        val u = runCatching { URI(raw) }.getOrNull() ?: return null
+        val home = URI(origin)
+        return raw.takeIf { u.scheme.equals("https", true) && u.host.equals(home.host, true) &&
+            (u.port == -1 || u.port == 443) && u.userInfo == null }
+    }
+
+    private suspend fun loadTitle(id: String): Document {
+        if (!id.startsWith("/") || id.startsWith("//")) throw SnpException("Некорректный идентификатор карточки")
+        cachedTitle?.takeIf { it.id == id && (System.nanoTime() - it.fetchedAt) < 20_000_000_000L }?.let { return it.page }
+        return loadSeriesPage(origin + id).also { cachedTitle = CachedTitle(id, System.nanoTime(), it) }
+    }
+
+    private suspend fun loadSeriesPage(raw: String): Document {
+        val url = sameOrigin(raw) ?: throw SnpException("Страница сериала должна быть на исходном HTTPS-домене")
+        val r = http.get(url)
+        val finalUrl = sameOrigin(r.url) ?: throw SnpException("Страница сериала перенаправлена на другой домен")
+        return Jsoup.parse(r.body, finalUrl)
+    }
+
+    private suspend fun episodeRows(season: SnpSeries.PickedSeason, series: SeriesSpec): List<SnpSeries.PickedEpisode> {
+        val scope = if (series.seasons.link == null) season.row else {
+            val url = SnpSeries.link(season.row, series.seasons) ?: return emptyList()
+            loadSeriesPage(url)
+        }
+        return SnpSeries.episodes(scope, season.value, series)
     }
 
     override suspend fun getPlaybackOptions(request: PlaybackRequest): AdapterResult<PlaybackOptions> = guarded {
         val page = origin + request.contentId
+        val series = spec.series
+        if (series != null && (request.seasonNumber != null || request.episodeNumber != null)) {
+            val s = request.seasonNumber
+            val e = request.episodeNumber
+            if (s == null || e == null || request.voiceoverId != null) return@guarded unsupported(
+                Capability.PLAYBACK_EXTERNAL, "Нет подтверждённой ссылки для этого варианта серии")
+            val season = SnpSeries.seasons(loadTitle(request.contentId), series).firstOrNull { it.value.number == s }
+            val episode = season?.let { episodeRows(it, series).firstOrNull { row -> row.value.number == e } }
+            val href = episode?.let { SnpSeries.link(it.row, series.episodes) }?.let(::sameOrigin)
+                ?: return@guarded unsupported(Capability.PLAYBACK_EXTERNAL, "У выбранной серии нет допустимой внешней ссылки")
+            return@guarded AdapterResult.Success(PlaybackOptions(listOf(
+                PlaybackOption.External(href, "Открыть серию на ${manifest.name}", browserOnly = true))))
+        }
         val opts = ArrayList<PlaybackOption>()
         spec.stream?.let { st ->
             val body = http.get(page).body
