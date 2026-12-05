@@ -42,8 +42,11 @@ class PlayerActivity : ComponentActivity() {
         val item = MediaItem.Builder().setUri(url).setMediaMetadata(MediaMetadata.Builder().setTitle(intent.getStringExtra("title")).build())
             .apply { when (format) { "HLS" -> setMimeType(MimeTypes.APPLICATION_M3U8); "DASH" -> setMimeType(MimeTypes.APPLICATION_MPD) } }.build()
         val referer = intent.getStringExtra("referer")
-        val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(c.http)
-            .setDefaultRequestProperties(buildMap { if (!referer.isNullOrEmpty()) { put("Referer", referer); put("User-Agent", pro.noodle.cinema.playback.BrowserLikeUa.VALUE) } })
+        val domains = intent.getStringArrayExtra("domains")?.toSet()
+        val mediaClient = domains?.let { pro.noodle.cinema.playback.NativeMedia.client(c.http, it) } ?: c.http
+        var playbackError by mutableStateOf(false)
+        val http = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(mediaClient)
+            .setDefaultRequestProperties(buildMap { if (!referer.isNullOrEmpty()) { put("Referer", referer); put("User-Agent", if (domains != null) "NoodleCinema/1.0" else pro.noodle.cinema.playback.BrowserLikeUa.VALUE) } })
         val p = ExoPlayer.Builder(this).setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this).setDataSourceFactory(http)).build().also { player = it }
         lifecycleScope.launch {
             val s = c.settings.flow.first()
@@ -53,11 +56,18 @@ class PlayerActivity : ComponentActivity() {
             while (true) { delay(5000); save() }
         }
         p.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) { playbackError = true }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_ENDED) { save(); if (!isInPictureInPictureMode) finish() } }
         })
         setContent {
             MaterialTheme {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
+                    if (playbackError) AlertDialog(
+                        onDismissRequest = { finish() },
+                        title = { Text("Не удалось воспроизвести") },
+                        text = { Text("Источник не отдал доступный поток или соединение прервалось.") },
+                        confirmButton = { TextButton(onClick = { finish() }) { Text("Назад") } }
+                    )
                     AndroidView({ ctx -> PlayerView(ctx).apply { player = p; setShowSubtitleButton(true); controllerShowTimeoutMs = 3000 } }, Modifier.fillMaxSize())
                 }
             }

@@ -71,57 +71,45 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
     fun watched(s: Int, e: Int, v: Boolean) = viewModelScope.launch { c.repo.setWatched(id, s, e, v) }
     fun split(sc: SourceContentEntity) = viewModelScope.launch { c.repo.unmerge(sc.sourceId, sc.sourceContentId); message = "Источник отделён в отдельную карточку"; reloadLocal() }
 
-    /** Resolves the playback options through the adapter, opens the player for direct streams or the official page otherwise. */
+    /** Native-only entry point: use the exact title/episode link and never open WebView. */
     fun play(context: Context, s: Int?, e: Int?) = viewModelScope.launch {
-        c.repo.markOpened(id, null, s, e)
-        var external: PlaybackOption.External? = null; var externalDomains: Set<String> = emptySet()
-        for (sc in sources) {
-            val a = c.registry.get(sc.sourceId) ?: continue
-            val season = s?.let { n -> c.db.series().seasonsNow(id).firstOrNull { it.number == n && (it.sourceId == sc.sourceId) }?.sourceContentId } ?: sc.sourceContentId
-            when (val r = a.getPlaybackOptions(PlaybackRequest(season ?: sc.sourceContentId, s, e))) {
-                is AdapterResult.Success -> {
-                    val pref = c.current.preferredQuality
-                    val direct = r.value.options.filterIsInstance<PlaybackOption.Direct>().sortedBy { if (it.quality == pref) 0 else 1 }.firstOrNull()
-                    if (direct != null) {
-                        context.startActivity(Intent(context, PlayerActivity::class.java).putExtra("url", direct.url).putExtra("format", direct.format.name)
-                            .putExtra("contentId", id).putExtra("season", s ?: 0).putExtra("episode", e ?: 0).putExtra("title", content.value?.title ?: ""))
-                        return@launch
+        if (resolvingPlayback) return@launch
+        resolvingPlayback = true
+        message = "Проверяю открытый видеопоток…"
+        try {
+            for (sc in sources) {
+                val adapter = c.registry.get(sc.sourceId) ?: continue
+                val contentKey = s?.let { n -> c.db.series().seasonsNow(id)
+                    .firstOrNull { it.number == n && it.sourceId == sc.sourceId }?.sourceContentId } ?: sc.sourceContentId
+                val result = adapter.getPlaybackOptions(PlaybackRequest(contentKey, s, e)).valueOrNull() ?: continue
+                // A legacy adapter may return the season or series URL; never guess a stream for an episode from it.
+                val exact = result.options.filterIsInstance<PlaybackOption.External>()
+                    .firstOrNull { e == null || it.browserOnly }
+                val page = exact?.url ?: if (e == null) result.options.filterIsInstance<PlaybackOption.Direct>().firstOrNull()?.url else null
+                if (page == null) continue
+                val domains = adapter.manifest.domains
+                val stream = try {
+                    kotlinx.coroutines.withTimeoutOrNull(22_000) {
+                        pro.noodle.cinema.playback.NativeMedia.resolve(c.http, c.registry.fetcher(adapter.manifest),
+                            page, domains, c.current.preferredQuality)
                     }
-                    if (external == null) { external = r.value.options.filterIsInstance<PlaybackOption.External>().firstOrNull(); externalDomains = a.manifest.domains }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: java.io.IOException) { null }
+                if (stream != null) {
+                    c.repo.markOpened(id, null, s, e)
+                    context.startActivity(Intent(context, PlayerActivity::class.java).putExtra("url", stream.url)
+                        .putExtra("format", stream.format.name).putExtra("referer", stream.referer)
+                        .putExtra("domains", domains.toTypedArray())
+                        .putExtra("contentId", id).putExtra("season", s ?: 0).putExtra("episode", e ?: 0)
+                        .putExtra("title", content.value?.title ?: ""))
+                    message = null
+                    return@launch
                 }
-                is AdapterResult.Failure -> message = "${a.manifest.name}: ${r.error.message}"
-                is AdapterResult.Unsupported -> {}
             }
-        }
-        val link = external
-        if (link != null) {
-            if (link.browserOnly) {
-                try { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(link.url))) }
-                catch (_: android.content.ActivityNotFoundException) { message = "Не найден браузер для ссылки на серию" }
-                return@launch
-            }
-            val resolved = nativeStream(context, link.url)
-            if (resolved != null) {
-                context.startActivity(Intent(context, PlayerActivity::class.java).putExtra("url", resolved.url).putExtra("format", resolved.format.name).putExtra("referer", resolved.referer)
-                    .putExtra("contentId", id).putExtra("season", s ?: 0).putExtra("episode", e ?: 0).putExtra("title", content.value?.title ?: ""))
-                return@launch
-            }
-            message = "Прямой поток не найден — открываю официальный плеер сайта"
-            context.startActivity(Intent(context, pro.noodle.cinema.player.EmbeddedPlayerActivity::class.java).putExtra("url", link.url).putExtra("domains", externalDomains.toTypedArray()))
-        }
-        else if (message == null) message = "Источники не предоставили допустимого способа воспроизведения"
+            message = "Открытый поток не найден. Веб-плеер не запущен."
+        } finally { resolvingPlayback = false }
     }
 
-    /** Native playback chain: static page analysis (+ same-site player iframes) → invisible-browser sniffing of the official page → null (caller shows the official player). */
-    private suspend fun nativeStream(context: Context, page: String): pro.noodle.cinema.playback.ResolvedStream? {
-        message = "Ищу прямой поток для встроенного плеера…"
-        val resolver = pro.noodle.cinema.playback.StreamResolver(c.http) { domains -> pro.noodle.cinema.core.net.RobotsAwareFetcher(pro.noodle.cinema.core.net.OkHttpFetcher(c.http, pro.noodle.cinema.core.net.HostPolicy(domains), pro.noodle.cinema.adapters.contract.NetworkLimits(minIntervalMs = 800, maxParallel = 1, timeoutSec = 25, maxBodyBytes = 3_000_000), isOnline = c::online), c.registry.robots) }
-        val pref = c.current.preferredQuality
-        var list = resolver.resolve(page)
-        if (list.isEmpty()) list = resolver.verify(pro.noodle.cinema.playback.StreamSniffer.sniff(context, page, c.registry.robots), page)
-        message = null
-        return pro.noodle.cinema.playback.StreamResolver.pick(list, pref)
-    }
+    private var resolvingPlayback = false
 
     class Factory(private val c: AppContainer, private val id: Long) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>) = DetailsVM(c, id) as T
