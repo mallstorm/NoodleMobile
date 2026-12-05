@@ -19,6 +19,7 @@ data class Selectors(val url: String, val item: String, val link: String, val ti
 data class SnpSpec(
     val manifest: CinemaAdapterManifest, val list: Selectors?, val search: Selectors?,
     val detailDescription: String?, val raw: String, val stream: StreamSpec? = null, val series: SeriesSpec? = null,
+    val playerSelector: String? = null,
 )
 
 /** Direct stream discovery on the title page: first https URL matching [regex] (group 1 or whole match) inside the allowed domains. */
@@ -78,7 +79,10 @@ object SnpImporter {
             limits = NetworkLimits(minIntervalMs = maxOf(1000L, o.optLong("minIntervalMs", 1500)), maxParallel = 1),
             packageSha256 = hash, builtIn = false,
         )
-        return SnpSpec(manifest, list, search, o.optJSONObject("detail")?.optString("description")?.takeIf { it.isNotEmpty() }, text, stream, series)
+        val player = if (!o.has("player")) null else
+            (o.optJSONObject("player")?.optString("iframe")?.takeIf { it.isNotBlank() && it.length <= 180 }
+                ?: throw SnpException("player.iframe должен быть CSS-селектором")).also(::validateCss)
+        return SnpSpec(manifest, list, search, o.optJSONObject("detail")?.optString("description")?.takeIf { it.isNotEmpty() }, text, stream, series, player)
     }
 
     private fun strings(a: JSONArray?) = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
@@ -200,6 +204,20 @@ class DeclarativeAdapter(private val spec: SnpSpec, private val http: HttpFetche
         return SnpSeries.episodes(scope, season.value, series)
     }
 
+    // Only an iframe published on the requested page. Leave cross-origin widgets inside
+    // the site's own page; never execute adapter scripts or infer a missing episode.
+    private suspend fun playerFrame(page: String, exactEpisode: Boolean): PlaybackOption.External? {
+        val selector = spec.playerSelector ?: return null
+        val doc = try {
+            val response = http.get(page)
+            Jsoup.parse(response.body, response.url)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { return null }
+        val frame = doc.select(selector).firstOrNull { it.normalName() == "iframe" } ?: return null
+        val target = sameOrigin(frame.absUrl("src")) ?: return null
+        if (target == page || frame.hasAttr("srcdoc") || frame.hasAttr("sandbox")) return null
+        return PlaybackOption.External(target, "Встроенный плеер ${manifest.name}", exactEpisode = exactEpisode, officialFrame = true)
+    }
+
     override suspend fun getPlaybackOptions(request: PlaybackRequest): AdapterResult<PlaybackOptions> = guarded {
         val page = origin + request.contentId
         val series = spec.series
@@ -213,7 +231,8 @@ class DeclarativeAdapter(private val spec: SnpSpec, private val http: HttpFetche
             val href = episode?.let { SnpSeries.link(it.row, series.episodes) }?.let(::sameOrigin)
                 ?: return@guarded unsupported(Capability.PLAYBACK_EXTERNAL, "У выбранной серии нет допустимой внешней ссылки")
             return@guarded AdapterResult.Success(PlaybackOptions(listOf(
-                PlaybackOption.External(href, "Открыть серию на ${manifest.name}", browserOnly = true))))
+                PlaybackOption.External(href, "Открыть серию на ${manifest.name}", browserOnly = true, exactEpisode = true),
+            ) + listOfNotNull(playerFrame(href, exactEpisode = true))))
         }
         val opts = ArrayList<PlaybackOption>()
         spec.stream?.let { st ->
@@ -227,6 +246,7 @@ class DeclarativeAdapter(private val spec: SnpSpec, private val http: HttpFetche
             }
         }
         opts += PlaybackOption.External(page, "Открыть на ${manifest.name}")
+        playerFrame(page, exactEpisode = false)?.let { opts += it }
         AdapterResult.Success(PlaybackOptions(opts))
     }
 }

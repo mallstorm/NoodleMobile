@@ -32,6 +32,8 @@ import pro.noodle.cinema.adapters.contract.*
 import pro.noodle.cinema.data.*
 import pro.noodle.cinema.catalog.repository.CatalogFilter
 import pro.noodle.cinema.player.PlayerActivity
+import pro.noodle.cinema.player.EmbeddedPlayerActivity
+import pro.noodle.cinema.playback.*
 import pro.noodle.cinema.ui.common.*
 import pro.noodle.cinema.ui.theme.C
 
@@ -71,25 +73,40 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
     fun watched(s: Int, e: Int, v: Boolean) = viewModelScope.launch { c.repo.setWatched(id, s, e, v) }
     fun split(sc: SourceContentEntity) = viewModelScope.launch { c.repo.unmerge(sc.sourceId, sc.sourceContentId); message = "Источник отделён в отдельную карточку"; reloadLocal() }
 
-    /** Native-only entry point: use the exact title/episode link and never open WebView. */
+    var manualPlayback by mutableStateOf<WebPlaybackTarget?>(null)
+        private set
+
+    fun playManually(context: Context) {
+        val page = manualPlayback ?: return
+        manualPlayback = null
+        EmbeddedPlayerActivity.open(context, page)
+    }
+
+    /** Prefer clear public media; otherwise load the official player without extracting protected streams. */
     fun play(context: Context, s: Int?, e: Int?) = viewModelScope.launch {
         if (resolvingPlayback) return@launch
         resolvingPlayback = true
-        message = "Проверяю открытый видеопоток…"
+        message = "Ищу доступный плеер…"
+        manualPlayback = null
         try {
+            var fallback: WebPlaybackTarget? = null
             for (sc in sources) {
                 val adapter = c.registry.get(sc.sourceId) ?: continue
                 val contentKey = s?.let { n -> c.db.series().seasonsNow(id)
                     .firstOrNull { it.number == n && it.sourceId == sc.sourceId }?.sourceContentId } ?: sc.sourceContentId
-                val result = adapter.getPlaybackOptions(PlaybackRequest(contentKey, s, e)).valueOrNull() ?: continue
-                // A legacy adapter may return the season or series URL; never guess a stream for an episode from it.
-                val exact = result.options.filterIsInstance<PlaybackOption.External>()
-                    .firstOrNull { e == null || it.browserOnly }
-                val page = exact?.url ?: if (e == null) result.options.filterIsInstance<PlaybackOption.Direct>().firstOrNull()?.url else null
-                if (page == null) continue
                 val domains = adapter.manifest.domains
+                val options = adapter.getPlaybackOptions(PlaybackRequest(contentKey, s, e)).valueOrNull()?.options.orEmpty()
+                val web = webTarget(options, domains, e != null)
+                if (fallback == null) fallback = web
+                if (e != null && manualPlayback == null && isWebPlaybackUrl(sc.pageUrl, domains)) {
+                    manualPlayback = WebPlaybackTarget(sc.pageUrl, domains)
+                }
+                val page = options.filterIsInstance<PlaybackOption.External>()
+                    .firstOrNull { !it.officialFrame && (e == null || it.exactEpisode) }?.url
+                    ?: if (e == null) options.filterIsInstance<PlaybackOption.Direct>().firstOrNull()?.url else null
+                if (page == null) continue
                 val stream = try {
-                    kotlinx.coroutines.withTimeoutOrNull(22_000) {
+                    kotlinx.coroutines.withTimeoutOrNull(6_000) {
                         pro.noodle.cinema.playback.NativeMedia.resolve(c.http, c.registry.fetcher(adapter.manifest),
                             page, domains, c.current.preferredQuality)
                     }
@@ -102,10 +119,18 @@ class DetailsVM(val c: AppContainer, val id: Long) : ViewModel() {
                         .putExtra("contentId", id).putExtra("season", s ?: 0).putExtra("episode", e ?: 0)
                         .putExtra("title", content.value?.title ?: ""))
                     message = null
+                    manualPlayback = null
                     return@launch
                 }
             }
-            message = "Открытый поток не найден. Веб-плеер не запущен."
+            if (fallback != null) {
+                manualPlayback = null
+                message = null
+                EmbeddedPlayerActivity.open(context, fallback)
+            } else {
+                message = if (manualPlayback != null) "У источника нет отдельной ссылки на эту серию. Её можно выбрать в плеере источника."
+                else "У источников нет доступного плеера для этой карточки."
+            }
         } finally { resolvingPlayback = false }
     }
 
@@ -161,6 +186,9 @@ fun DetailsScreen(vm: DetailsVM, onBack: () -> Unit, onOpenSource: () -> Unit, o
                 if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = C.Accent, trackColor = C.Panel)
                 vm.problems.forEach { Text(it, color = Color(0xFFFFB4A9), fontSize = 12.sp) }
                 vm.message?.let { Text(it, color = C.Accent, fontSize = 13.sp) }
+                if (vm.manualPlayback != null && vm.message?.startsWith("У источника нет отдельной") == true) {
+                    OutlinedButton({ vm.playManually(context) }) { Text("Выбрать серию в плеере источника") }
+                }
                 content.description?.let { Text(it, color = C.Text, fontSize = 14.sp, lineHeight = 20.sp) }
             }
         }

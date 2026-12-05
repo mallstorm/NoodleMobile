@@ -14,8 +14,8 @@ android {
         applicationId = "pro.noodle.catalog"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1_000_003
-        versionName = "1.0.0-alpha03"
+        versionCode = 1_000_004
+        versionName = "1.0.0-alpha04"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += "arm64-v8a" }
     }

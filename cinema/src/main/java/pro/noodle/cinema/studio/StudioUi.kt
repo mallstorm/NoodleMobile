@@ -33,12 +33,12 @@ fun StudioScreen(vm: StudioVM, onClose: () -> Unit, onSaved: () -> Unit) {
             Text("Cinema Studio", color = C.Heading, fontWeight = FontWeight.Bold, fontSize = 22.sp, modifier = Modifier.weight(1f))
             TextButton(onClose) { Text("Закрыть", color = C.Link) }
         }
-        Text("URL + задание → анализ сайта с учётом robots.txt → SNP v1 → live-тест → AI-доводка. Установка — только после вашего подтверждения, адаптер сохраняется выключенным.", color = C.Muted, fontSize = 12.sp)
+        Text("URL + задание → анализ сайта с учётом robots.txt → SNP v1 → проверка → AI-доводка → ручной запуск плеера. Установка — только после вашего подтверждения, адаптер сохраняется выключенным.", color = C.Muted, fontSize = 12.sp)
         OutlinedTextField(s.url, vm::setUrl, Modifier.fillMaxWidth(), label = { Text("HTTPS URL каталога или главной") }, singleLine = true, colors = tf)
         OutlinedTextField(s.task, vm::setTask, Modifier.fillMaxWidth(), label = { Text("Что должен делать адаптер") },
-            placeholder = { Text("Каталог фильмов и сериалов, поиск, описание, прямой HLS/MP4-поток") }, minLines = 3, maxLines = 6, colors = tf)
+            placeholder = { Text("Каталог, поиск, сезоны, серии и официальный плеер") }, minLines = 3, maxLines = 6, colors = tf)
         Text("Нейросеть для доводки", color = C.Text, fontWeight = FontWeight.SemiBold)
-        Text("Сначала адаптер строится локально и проверяется. Если тест не пройден — автоматически подключается выбранная модель (читает сайт инструментами, правит адаптер и проверяет его тестом). «Без AI» — только локально.", color = C.Muted, fontSize = 11.sp)
+        Text("Сначала адаптер строится локально и проверяется. Выбранная модель сверяет черновик с сайтом и уточняет правила каталога, серий и плеера. «Без AI» — только локально.", color = C.Muted, fontSize = 11.sp)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(StudioAiProvider.entries.toList()) { p -> FilterChip(s.provider == p, { vm.setProvider(p) }, label = { Text(p.title) }) }
         }
@@ -84,6 +84,11 @@ fun StudioScreen(vm: StudioVM, onClose: () -> Unit, onSaved: () -> Unit) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("Live-тест: ${s.testStatus}", fontWeight = FontWeight.SemiBold, color = if (s.testStatus == "healthy") C.Accent else MaterialTheme.colorScheme.error)
                     if (s.attempts > 0) Text("AI-попыток: ${s.attempts}", color = C.Muted, fontSize = 11.sp)
+                    s.preview?.let { target ->
+                        OutlinedButton({ pro.noodle.cinema.player.EmbeddedPlayerActivity.open(ctx, target) }, enabled = !s.busy) {
+                            Text("Проверить плеер вручную")
+                        }
+                    }
                     s.testLines.forEach { Text(it, color = C.Text, fontSize = 12.sp) }
                     s.notes.forEach { Text("• $it", color = C.Muted, fontSize = 12.sp) }
                 }

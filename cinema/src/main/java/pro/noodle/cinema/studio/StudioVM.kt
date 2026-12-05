@@ -1,6 +1,6 @@
 package pro.noodle.cinema.studio
 
-import android.app.Application
+import pro.noodle.cinema.playback.WebPlaybackTarget
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,7 +16,7 @@ data class StudioUiState(
     val url: String = "", val task: String = "", val provider: StudioAiProvider = StudioAiProvider.LOCAL, val connected: Boolean = false, val account: String = "",
     val loginUrl: String = "", val loginCode: String = "", val models: List<StudioAiModel> = emptyList(), val model: String = "",
     val busy: Boolean = false, val authBusy: Boolean = false, val message: String = "", val error: String = "",
-    val json: String = "", val testStatus: String = "", val testLines: List<String> = emptyList(), val notes: List<String> = emptyList(), val attempts: Int = 0,
+    val json: String = "", val testStatus: String = "", val testLines: List<String> = emptyList(), val notes: List<String> = emptyList(), val attempts: Int = 0, val preview: WebPlaybackTarget? = null,
 )
 
 class StudioVM(private val c: AppContainer) : ViewModel() {
@@ -35,7 +35,7 @@ class StudioVM(private val c: AppContainer) : ViewModel() {
 
     fun setUrl(v: String) { ui = ui.copy(url = v) }
     fun setTask(v: String) { ui = ui.copy(task = v) }
-    fun setJson(v: String) { ui = ui.copy(json = v) }
+    fun setJson(v: String) { ui = ui.copy(json = v, preview = null, testStatus = "", testLines = emptyList()) }
     fun setProvider(p: StudioAiProvider) { ai.selectProvider(p); selectProviderState(p) }
     fun setModel(m: String) { ai.selectModel(ui.provider, m); ui = ui.copy(model = m) }
     fun disconnect() { ai.disconnect(ui.provider); selectProviderState(ui.provider) }
@@ -66,11 +66,11 @@ class StudioVM(private val c: AppContainer) : ViewModel() {
     }
 
     fun generate() = viewModelScope.launch {
-        ui = ui.copy(busy = true, error = "", message = "", testStatus = "", testLines = emptyList(), notes = emptyList(), attempts = 0)
+        ui = ui.copy(busy = true, error = "", message = "", testStatus = "", testLines = emptyList(), notes = emptyList(), attempts = 0, preview = null)
         try {
             val useAi = ui.provider != StudioAiProvider.LOCAL && ui.connected && ui.model.isNotBlank()
             val r = service.generate(ui.url, ui.task, null, if (useAi) ui.provider else StudioAiProvider.LOCAL, ui.model) { m -> ui = ui.copy(message = m) }
-            ui = ui.copy(json = r.json, testStatus = r.test?.status.orEmpty(), testLines = r.test?.lines.orEmpty(), notes = r.notes, attempts = r.attempts,
+            ui = ui.copy(json = r.json, testStatus = r.test?.status.orEmpty(), testLines = r.test?.lines.orEmpty(), notes = r.notes, attempts = r.attempts, preview = r.test?.preview,
                 message = when {
                     r.test?.status == "healthy" && r.attempts == 0 -> "Готово: локальный анализ справился, тест пройден. Проверьте JSON и сохраните."
                     r.test?.status == "healthy" -> "Готово: адаптер доработан моделью (${r.model ?: ui.model}), тест пройден."
@@ -85,7 +85,7 @@ class StudioVM(private val c: AppContainer) : ViewModel() {
     fun retest() = viewModelScope.launch {
         ui = ui.copy(busy = true, error = "", message = "Live-тест…")
         val t = service.test(ui.json)
-        ui = ui.copy(busy = false, testStatus = t.status, testLines = t.lines, message = "")
+        ui = ui.copy(busy = false, testStatus = t.status, testLines = t.lines, preview = t.preview, message = "")
     }
 
     fun save(done: () -> Unit) = viewModelScope.launch {

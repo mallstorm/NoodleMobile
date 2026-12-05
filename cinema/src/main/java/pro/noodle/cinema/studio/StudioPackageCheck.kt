@@ -5,6 +5,7 @@ import pro.noodle.cinema.adapters.runtime.SnpSpec
 
 /** Exercise the same adapter calls from the app; the fetcher is replaceable for offline tests. */
 internal suspend fun checkStudioPackage(spec: SnpSpec, ad: CinemaAdapter): StudioCheckResult {
+    var preview: pro.noodle.cinema.playback.WebPlaybackTarget? = null
     val lines = ArrayList<String>(); var ok = true; var degraded = false
     var testedSeason: Int? = null
     var testedEpisode: Int? = null
@@ -79,11 +80,16 @@ internal suspend fun checkStudioPackage(spec: SnpSpec, ad: CinemaAdapter): Studi
             is AdapterResult.Success -> {
                 val direct = result.value.options.count { it is PlaybackOption.Direct }
                 lines += "Плеер: найдено прямых ссылок $direct, внешних ${result.value.options.size - direct}. Воспроизведение не запускалось."
+                preview = pro.noodle.cinema.playback.webTarget(result.value.options, spec.manifest.domains, testedEpisode != null)
+                if (spec.playerSelector != null && result.value.options.filterIsInstance<PlaybackOption.External>().none { it.officialFrame }) {
+                    degraded = true; lines += "Встроенный iframe: не подтверждён на проверенной карточке"
+                }
+                if (preview != null) lines += "Веб-плеер: доступен ручной предпросмотр в приложении."
                 if (spec.series == null && spec.stream != null && direct == 0) degraded = true
             }
             is AdapterResult.Failure -> { degraded = true; lines += "Плеер: ${result.error.message}" }
             is AdapterResult.Unsupported -> lines += "Плеер: ${result.reason}; каталог проверен независимо"
         }
     } else if (spec.series != null) lines += "Плеер для серии: не проверялся"
-    return StudioCheckResult(ok, if (!ok) "broken" else if (degraded) "degraded" else "healthy", lines)
+    return StudioCheckResult(ok, if (!ok) "broken" else if (degraded) "degraded" else "healthy", lines, preview)
 }

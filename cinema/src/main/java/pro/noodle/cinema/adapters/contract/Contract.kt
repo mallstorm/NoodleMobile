@@ -158,11 +158,14 @@ sealed interface PlaybackOption {
         val url: String, val format: StreamFormat, override val quality: String? = null,
         override val voiceover: String? = null, val downloadable: Boolean = false,
     ) : PlaybackOption
-    /** Official page/player of the source; opened in the browser. */
+    /** Official HTTPS page/player of the source. */
     data class External(
         val url: String, val label: String, override val quality: String? = null, override val voiceover: String? = null,
-        /** Do not resolve media or open WebView; open the exact official link instead. */
+        /** Legacy field retained for compatibility. */
         val browserOnly: Boolean = false,
+        /** The adapter verified this URL identifies the requested episode. */
+        val exactEpisode: Boolean = false,
+        val officialFrame: Boolean = false,
     ) : PlaybackOption
 }
 data class PlaybackOptions(val options: List<PlaybackOption>)
