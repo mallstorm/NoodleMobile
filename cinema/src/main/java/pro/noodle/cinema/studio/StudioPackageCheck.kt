@@ -4,7 +4,7 @@ import pro.noodle.cinema.adapters.contract.*
 import pro.noodle.cinema.adapters.runtime.SnpSpec
 
 /** Exercise the same adapter calls from the app; the fetcher is replaceable for offline tests. */
-internal suspend fun checkStudioPackage(spec: SnpSpec, ad: CinemaAdapter): StudioTest {
+internal suspend fun checkStudioPackage(spec: SnpSpec, ad: CinemaAdapter): StudioCheckResult {
     val lines = ArrayList<String>(); var ok = true; var degraded = false
     var testedSeason: Int? = null
     var testedEpisode: Int? = null
@@ -85,5 +85,5 @@ internal suspend fun checkStudioPackage(spec: SnpSpec, ad: CinemaAdapter): Studi
             is AdapterResult.Unsupported -> lines += "Плеер: ${result.reason}; каталог проверен независимо"
         }
     } else if (spec.series != null) lines += "Плеер для серии: не проверялся"
-    return StudioTest(ok, if (!ok) "broken" else if (degraded) "degraded" else "healthy", lines)
+    return StudioCheckResult(ok, if (!ok) "broken" else if (degraded) "degraded" else "healthy", lines)
 }

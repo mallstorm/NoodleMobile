@@ -14,10 +14,10 @@ import pro.noodle.cinema.core.net.HttpFetcher
 class StudioAgent(
     private val ai: StudioAiRouter,
     private val fetcherFor: (Set<String>) -> HttpFetcher,
-    private val test: suspend (String) -> StudioTest,
+    private val test: suspend (String) -> StudioCheckResult,
     private val system: String,
 ) {
-    data class Out(val json: String?, val test: StudioTest?, val steps: Int, val model: String?)
+    data class Out(val json: String?, val test: StudioCheckResult?, val steps: Int, val model: String?)
 
     companion object {
         const val MAX_STEPS = 14
@@ -31,7 +31,7 @@ You work in a loop. Every reply must be exactly ONE JSON object {"tool":"...","a
 Only fetch pages of the target site. Start from the local draft and the failed test, fix only what the evidence supports, test, then finish."""
     }
 
-    private fun rank(t: StudioTest) = when (t.status) { "healthy" -> 2; "degraded" -> 1; else -> 0 }
+    private fun rank(t: StudioCheckResult) = when (t.status) { "healthy" -> 2; "degraded" -> 1; else -> 0 }
 
     private suspend fun obs(tool: String, args: JSONObject, base: String): String {
         val url = args.optString("url")
@@ -60,7 +60,7 @@ Only fetch pages of the target site. Start from the local draft and the failed t
 
     private fun jsonArg(args: JSONObject): String? = when (val v = args.opt("json")) { is JSONObject -> v.toString(2); is String -> runCatching { JSONObject(v).toString(2) }.getOrNull(); else -> null }
 
-    suspend fun run(provider: StudioAiProvider, model: String, url: String, task: String, a: SiteAnalysis, startJson: String, startTest: StudioTest, onStep: (String) -> Unit): Out {
+    suspend fun run(provider: StudioAiProvider, model: String, url: String, task: String, a: SiteAnalysis, startJson: String, startTest: StudioCheckResult, onStep: (String) -> Unit): Out {
         val base = SiteAnalyzer.baseDomain(java.net.URI(url).host ?: "")
         val msgs = ArrayList<Pair<String, String>>()
         msgs += "system" to (system + "\n" + PROTOCOL)
@@ -69,8 +69,8 @@ Only fetch pages of the target site. Start from the local draft and the failed t
             appendLine("Local analysis notes: ${a.notes.joinToString(" | ")}")
             appendLine("Local draft:"); appendLine(startJson); appendLine("Live test of the draft (${startTest.status}):"); appendLine(startTest.lines.joinToString("\n"))
         }
-        var best: String? = null; var bestTest: StudioTest? = null; var usedModel: String? = null; var steps = 0; var finishes = 0
-        fun consider(j: String, t: StudioTest) { if (bestTest == null || rank(t) > rank(bestTest!!) || (t.ok && !bestTest!!.ok)) { best = j; bestTest = t } }
+        var best: String? = null; var bestTest: StudioCheckResult? = null; var usedModel: String? = null; var steps = 0; var finishes = 0
+        fun consider(j: String, t: StudioCheckResult) { if (bestTest == null || rank(t) > rank(bestTest!!) || (t.ok && !bestTest!!.ok)) { best = j; bestTest = t } }
         while (steps < MAX_STEPS) {
             steps++; onStep("Модель анализирует сайт: шаг $steps из $MAX_STEPS…")
             val reply = try { ai.chat(provider, model, if (msgs.size > 14) listOf(msgs[0], msgs[1]) + msgs.takeLast(12) else msgs, maxTokens = 4000) }

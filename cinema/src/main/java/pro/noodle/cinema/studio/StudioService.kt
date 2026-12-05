@@ -7,8 +7,8 @@ import pro.noodle.cinema.adapters.runtime.*
 import pro.noodle.cinema.core.net.*
 import okhttp3.OkHttpClient
 
-data class StudioTest(val ok: Boolean, val status: String, val lines: List<String>)
-data class StudioResult(val json: String, val test: StudioTest?, val notes: List<String>, val attempts: Int, val model: String? = null)
+data class StudioCheckResult(val ok: Boolean, val status: String, val lines: List<String>)
+data class StudioResult(val json: String, val test: StudioCheckResult?, val notes: List<String>, val attempts: Int, val model: String? = null)
 
 /**
  * Cinema Studio: URL + task → local analysis (robots.txt-compliant) → SNP v1 draft → optional AI refinement → live test → repair loop.
@@ -62,8 +62,8 @@ series: numbers must come from real numeric HTML attributes; without seasons.lin
     }
 
     /** Live test of a package through the real DeclarativeAdapter (browse → search → details → playback). */
-    suspend fun test(json: String): StudioTest {
-        val spec = try { SnpImporter.parse(json.toByteArray(), null, registry.builtInIds) } catch (e: SnpException) { return StudioTest(false, "invalid", listOf("Пакет не прошёл проверку: ${e.message}")) }
+    suspend fun test(json: String): StudioCheckResult {
+        val spec = try { SnpImporter.parse(json.toByteArray(), null, registry.builtInIds) } catch (e: SnpException) { return StudioCheckResult(false, "invalid", listOf("Пакет не прошёл проверку: ${e.message}")) }
         val ad = DeclarativeAdapter(spec, polite(spec.manifest.domains))
         return checkStudioPackage(spec, ad)
     }
@@ -86,7 +86,7 @@ series: numbers must come from real numeric HTML attributes; without seasons.lin
     private fun keepsSeries(before: String, after: String): Boolean = !JSONObject(before).has("series") ||
         runCatching { JSONObject(after).has("series") }.getOrDefault(false)
 
-    private fun rank(t: StudioTest) = when (t.status) { "healthy" -> 2; "degraded" -> 1; else -> 0 }
+    private fun rank(t: StudioCheckResult) = when (t.status) { "healthy" -> 2; "degraded" -> 1; else -> 0 }
 
     /** Installs the package DISABLED. Only called after the user pressed the save button. */
     suspend fun save(json: String): CinemaAdapterManifest {
