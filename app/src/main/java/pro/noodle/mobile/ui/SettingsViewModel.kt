@@ -41,12 +41,18 @@ class SettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun uiScale(v: Int) = viewModelScope.launch { repo.setUiScalePercent(v) }
     fun relatedVideosColumns(v: Int) = viewModelScope.launch { repo.setRelatedVideosColumns(v) }
     fun parallel(v: Int) = viewModelScope.launch {
-        val n = v.coerceIn(1, 3)
+        val n = v.coerceIn(1, 10)
         repo.setParallelDownloads(n)
         MediaDownloadRuntime.manager(getApplication()).maxParallelDownloads = n
     }
+    fun downloadSelectMode(v: Boolean) = viewModelScope.launch { repo.setDownloadSelectMode(v) }
     fun background(v: Boolean) = viewModelScope.launch { repo.setBackgroundMonitoring(v) }
     fun monitoringHours(v: Int) = viewModelScope.launch { repo.setMonitoringIntervalHours(v) }
+    fun notifyNewVideos(v: Boolean) = viewModelScope.launch {
+        repo.setNotifyNewVideos(v)
+        if (!v) runCatching { getApplication<Application>().getSystemService(android.app.NotificationManager::class.java).cancel(7001) }
+    }
+    fun showSourceWarnings(v: Boolean) = viewModelScope.launch { repo.setShowSourceWarnings(v) }
     fun rememberPosition(v: Boolean) = viewModelScope.launch { repo.setRememberPlaybackPosition(v) }
 
     fun setLock(mode: String, secret: String = "") = viewModelScope.launch {

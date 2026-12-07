@@ -16,6 +16,7 @@ import pro.noodle.mobile.core.catalog.MarketplaceRepository
 import pro.noodle.mobile.core.catalog.TrustedCatalogKey
 import pro.noodle.mobile.core.catalog.VerifiedCatalog
 import pro.noodle.mobile.core.studio.AdapterStudioService
+import pro.noodle.mobile.core.studio.agent.StudioAiAgent
 import pro.noodle.mobile.core.studio.StudioAiCandidateRepairService
 import pro.noodle.mobile.core.studio.StudioAiModel
 import pro.noodle.mobile.core.studio.StudioAiProvider
@@ -48,7 +49,24 @@ data class SourceToolsUiState(
     val studioTestStatus: String = "",
     val studioTestDetails: String = "",
     val studioAttempts: Int = 0,
+    // Simple «site + query» Studio
+    val studioQuery: String = "",
+    val autoBusy: Boolean = false,
+    val autoUseAi: Boolean = true,
+    val autoStreamInfo: String = "",
+    val autoSteps: List<String> = emptyList(),
+    val autoDone: Boolean = false,
+    val autoHealthy: Boolean = false,
+    val autoSiteName: String = "",
+    val autoAdapterId: String = "",
+    val autoSamples: List<StudioSample> = emptyList(),
+    val autoSearchCount: Int = 0,
+    val autoPlaybackReady: Int = 0,
+    val autoInstalled: Boolean = false,
+    val autoError: String = "",
 )
+
+data class StudioSample(val title: String, val thumbnailUrl: String, val duration: String)
 
 class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
     private val market = MarketplaceRepository(app)
@@ -56,6 +74,7 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
     private val studio = AdapterStudioService(app)
     private val studioBrowser = StudioBrowserRecoveryService(app)
     private val studioAiRepair = StudioAiCandidateRepairService(app)
+    private val studioAgent = StudioAiAgent(app)
     private val studioBackup = StudioBackupService(app)
     private val studioAi = StudioAiRouter(app)
     private val initialProvider = studioAi.selectedProvider()
@@ -158,6 +177,98 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setStudioUrl(value: String) = _state.update { it.copy(studioUrl = value) }
+    fun setStudioQuery(value: String) = _state.update { it.copy(studioQuery = value) }
+
+    fun setAutoUseAi(value: Boolean) = _state.update { it.copy(autoUseAi = value) }
+
+    fun resetAuto() = _state.update {
+        it.copy(autoBusy = false, autoStreamInfo = "", autoSteps = emptyList(), autoDone = false, autoHealthy = false, autoSiteName = "", autoAdapterId = "", autoSamples = emptyList(), autoSearchCount = 0, autoPlaybackReady = 0, autoInstalled = false, autoError = "")
+    }
+
+    /** One-button flow: discover → learn → live test → (optionally) install and enable. */
+    fun autoCreate() = viewModelScope.launch {
+        val st = _state.value
+        if (st.autoBusy || st.studioUrl.isBlank()) return@launch
+        resetAuto()
+        _state.update { it.copy(autoBusy = true, error = "") }
+        val result = studio.autoCreate(st.studioUrl, st.studioQuery, st.autoUseAi) { step ->
+            _state.update { it.copy(autoSteps = (it.autoSteps + step).takeLast(12)) }
+        }
+        val build = result.build
+        _state.update {
+            it.copy(
+                autoBusy = false,
+                autoDone = true,
+                autoHealthy = result.healthy,
+                autoSiteName = build?.siteName.orEmpty(),
+                autoAdapterId = result.adapterId,
+                autoSamples = build?.samples.orEmpty().take(6).map { s -> StudioSample(s.title, s.thumbnailUrl, s.durationText) },
+                autoStreamInfo = result.streamInfo,
+                autoSearchCount = result.searchCount,
+                autoPlaybackReady = result.playbackReady,
+                autoError = if (result.success && result.healthy) "" else result.message.ifBlank { result.errorCode },
+                studioJson = result.json.ifBlank { it.studioJson },
+                studioTestStatus = result.testStatus,
+                studioTestDetails = result.testDetails,
+                studioMessage = result.message,
+            )
+        }
+        // Локальный разбор не справился: если нейросеть подключена и разрешена галочкой — она подключается сама.
+        val after = _state.value
+        if (!result.healthy && after.autoUseAi && after.studioProvider != StudioAiProvider.LOCAL && after.studioConnected && after.studioModel.isNotBlank()) {
+            _state.update { it.copy(autoSteps = (it.autoSteps + "Локально не вышло — подключаю нейросеть ${after.studioProvider.title}…").takeLast(12)) }
+            aiDiagnose()
+        }
+    }
+
+    /** AI-агент: получает отчёт, сам ходит на сайт через инструменты приложения, правит адаптер и подтверждает реальным тестом. */
+    fun aiDiagnose() = viewModelScope.launch {
+        val st = _state.value
+        if (st.autoBusy || st.studioUrl.isBlank()) return@launch
+        if (st.studioProvider == StudioAiProvider.LOCAL || !st.studioConnected || st.studioModel.isBlank()) {
+            _state.update { it.copy(error = "Для разбора нейросетью войдите в Kilo Code или Cline и выберите модель (Расширенный режим).") }
+            return@launch
+        }
+        _state.update { it.copy(autoBusy = true, autoDone = false, autoHealthy = false, autoSteps = listOf("AI-агент запущен: ${st.studioProvider.title}"), autoError = "", error = "") }
+        val r = studioAgent.run(
+            provider = st.studioProvider, model = st.studioModel, targetUrl = st.studioUrl, query = st.studioQuery,
+            currentJson = st.studioJson, report = st.studioTestDetails.ifBlank { st.studioMessage },
+            userTask = st.studioInstruction,
+        ) { step -> _state.update { it.copy(autoSteps = (it.autoSteps + step).takeLast(12)) } }
+        val counts = Regex("search=(\\d+) • playback=(\\d+)").find(r.testDetails)
+        _state.update {
+            it.copy(
+                autoBusy = false,
+                autoDone = true,
+                autoHealthy = r.healthy,
+                autoSearchCount = counts?.groupValues?.get(1)?.toIntOrNull() ?: it.autoSearchCount,
+                autoPlaybackReady = counts?.groupValues?.get(2)?.toIntOrNull() ?: it.autoPlaybackReady,
+                autoStreamInfo = "AI: ${r.model} • шагов: ${r.toolCalls}",
+                autoError = if (r.healthy) "" else r.summary,
+                studioJson = r.json.ifBlank { it.studioJson },
+                studioTestStatus = r.testStatus,
+                studioMessage = r.summary,
+                studioTestDetails = "AI: ${r.summary}\n\n${r.testDetails}\n\n--- ЖУРНАЛ AI-АГЕНТА ---\n${r.transcript.takeLast(24_000)}",
+            )
+        }
+    }
+
+    fun installAuto(onDone: () -> Unit = {}) = viewModelScope.launch {
+        val json = _state.value.studioJson
+        if (json.isBlank()) return@launch
+        _state.update { it.copy(autoBusy = true) }
+        val saved = studio.installAndEnable(json)
+        if (saved.success && saved.adapterId.isNotBlank()) runCatching { studioBackup.backup(saved.adapterId) }
+        _state.update {
+            it.copy(
+                autoBusy = false,
+                autoInstalled = saved.success,
+                autoError = if (saved.success) "" else "${saved.errorCode}: ${saved.message}",
+                studioMessage = saved.message,
+            )
+        }
+        if (saved.success) onDone()
+    }
     fun setStudioInstruction(value: String) = _state.update { it.copy(studioInstruction = value) }
     fun setStudioJson(value: String) = _state.update { it.copy(studioJson = value) }
 
@@ -278,6 +389,8 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
                 ?: catalog.firstOrNull { it.id.equals("openrouter/free", true) }
                 ?: catalog.firstOrNull { it.isFree }
             StudioAiProvider.CLINE -> catalog.firstOrNull { it.isFree }
+            StudioAiProvider.CHATGPT -> catalog.firstOrNull { it.id.startsWith("gpt-5") && !it.id.contains("codex") }
+            StudioAiProvider.GROK -> catalog.firstOrNull { it.id.contains("fast") } ?: catalog.firstOrNull()
             StudioAiProvider.LOCAL -> null
         }
         val selected = saved.takeIf { it in models }
@@ -312,7 +425,7 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
                 error = "",
             )
         }
-        val result = studio.analyze(_state.value.studioUrl)
+        val result = studio.analyze(_state.value.studioUrl, _state.value.studioQuery)
         applyStudioResult(result)
     }
 
@@ -333,15 +446,16 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
         // exact strongest candidate. The AI stage never restarts discovery from the original URL.
         var result = studio.generate(
             url = state.studioUrl,
-            instruction = state.studioInstruction,
+            instruction = state.studioInstruction.ifBlank { StudioAiAgent.DEFAULT_TASK },
             provider = StudioAiProvider.LOCAL,
             model = "",
+            probeQuery = state.studioQuery,
         )
         var repairSeed = result
 
         if (result.testStatus != "healthy" && state.studioUrl.isNotBlank()) {
             _state.update { it.copy(studioMessage = "Adapter Studio: Browser Discovery, выполняю JavaScript и проверяю post-JS DOM…") }
-            val browserResult = runCatching { studioBrowser.recover(state.studioUrl) }.getOrNull()
+            val browserResult = runCatching { studioBrowser.recover(state.studioUrl, state.studioQuery) }.getOrNull()
             if (browserResult != null) {
                 // Even if Browser Discovery is not yet healthy, its JSON/evidence is the strongest
                 // repair seed because it already contains known-route and post-JS observations.

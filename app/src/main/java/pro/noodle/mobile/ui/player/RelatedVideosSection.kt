@@ -34,15 +34,19 @@ internal fun RelatedVideosSection(
     var loading by remember(currentVideo.id, currentVideo.watchUrl) { mutableStateOf(true) }
     var error by remember(currentVideo.id, currentVideo.watchUrl) { mutableStateOf("") }
     var items by remember(currentVideo.id, currentVideo.watchUrl) { mutableStateOf<List<VideoItem>>(emptyList()) }
+    var shown by remember(currentVideo.id, currentVideo.watchUrl) { mutableStateOf(12) }
 
     LaunchedEffect(currentVideo.id, currentVideo.watchUrl) {
         loading = true
         error = ""
         // Give Media3 the network first. Related cards start shortly after playback preparation.
         delay(1_200)
-        runCatching { repository.load(currentVideo) }
-            .onSuccess { items = it }
-            .onFailure { error = it.message.orEmpty() }
+        runCatching {
+            repository.loadProgressive(currentVideo) { partial ->
+                items = partial
+                if (partial.isNotEmpty()) loading = false
+            }
+        }.onSuccess { items = it }.onFailure { error = it.message.orEmpty() }
         loading = false
     }
 
@@ -55,21 +59,23 @@ internal fun RelatedVideosSection(
                 modifier = Modifier.weight(1f),
             )
             Surface(
-                shape = MaterialTheme.shapes.large,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
             ) {
                 Row {
-                    IconButton(onClick = { onColumnsChange(1) }) {
+                    IconButton(onClick = { onColumnsChange(1) }, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Outlined.ViewList,
                             "1 колонка",
+                            Modifier.size(18.dp),
                             tint = if (columns == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = { onColumnsChange(2) }) {
+                    IconButton(onClick = { onColumnsChange(2) }, modifier = Modifier.size(34.dp)) {
                         Icon(
                             Icons.Outlined.GridView,
                             "2 колонки",
+                            Modifier.size(18.dp),
                             tint = if (columns != 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -77,7 +83,8 @@ internal fun RelatedVideosSection(
             }
         }
 
-        if (loading) {
+        val visible = items.take(shown)
+        if (loading && items.isEmpty()) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
         } else if (items.isEmpty()) {
             Text(
@@ -86,11 +93,11 @@ internal fun RelatedVideosSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         } else if (columns == 1) {
-            items.forEach { video ->
+            visible.forEach { video ->
                 RelatedListCard(video, repository, onOpen)
             }
         } else {
-            items.chunked(2).forEach { rowItems ->
+            visible.chunked(2).forEach { rowItems ->
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -102,6 +109,12 @@ internal fun RelatedVideosSection(
                     }
                     if (rowItems.size == 1) Spacer(Modifier.weight(1f))
                 }
+            }
+        }
+        if (loading && items.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (items.size > shown) {
+            OutlinedButton(onClick = { shown += 12 }, modifier = Modifier.fillMaxWidth()) {
+                Text("Показать ещё (${items.size - shown})")
             }
         }
     }
@@ -178,7 +191,13 @@ private fun RelatedPreview(
     modifier: Modifier,
 ) {
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = video.thumbnailUrl) {
-        value = repository.loadThumbnail(video)
+        value = try {
+            repository.loadThumbnail(video)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
     Box(modifier) {
         if (bitmap != null) {
@@ -206,6 +225,7 @@ private fun RelatedPreview(
                 Icon(Icons.Outlined.PlayCircle, null, modifier = Modifier.size(34.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        pro.noodle.mobile.ui.download.SelectCheck(video, Modifier.align(Alignment.TopStart))
         if (video.duration.isNotBlank()) {
             Surface(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),

@@ -45,7 +45,7 @@ jobs:
           test ! -e ci/runtime_hotfix.py
           test ! -e ci/multisource_hotfix2.py
           grep -F 'compileSdkMinor = 0' app/build.gradle.kts
-          grep -F 'Multi-source Hotfix 2' app/src/main/java/pro/noodle/mobile/core/version/BuildIdentity.kt
+          test -z "$(git ls-files '*.p12' '*.pfx' '*.jks' '*.keystore')"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v5
@@ -80,7 +80,7 @@ jobs:
           sdkmanager --version
           "${ANDROID_SDK_ROOT}/build-tools/36.0.0/aapt2" version
 
-      - name: Build and certify MultiSource Hotfix 2
+      - name: Build and certify SNP Studio
         shell: bash
         run: |
           chmod +x gradlew tools/*.sh
@@ -93,7 +93,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: noodle-alpha10-multisource-hotfix2-diagnostics
+          name: noodle-snp-studio-diagnostics
           if-no-files-found: warn
           retention-days: 14
           path: |
@@ -108,7 +108,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: NoodleMobile-0.10.0-alpha10-MultiSourceHotfix2-API37
+          name: NoodleMobile-0.34.1-SNP-Studio-debug-API37
           if-no-files-found: error
           retention-days: 30
           path: |
@@ -116,3 +116,25 @@ jobs:
             app/build/outputs/apk/androidTest/**/*.apk
             build-certification/BUILD_RESULT.txt
             build-certification/SHA256.txt
+
+      - name: Assemble unsigned release APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Sign and verify release using Actions Secrets
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          NOODLE_KEYSTORE_B64: ${{ secrets.NOODLE_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 || secrets.SIGNING_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 || secrets.ANDROID_SIGNING_KEY || secrets.SIGNING_KEY }}
+          NOODLE_STORE_PASSWORD: ${{ secrets.NOODLE_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          NOODLE_KEY_ALIAS: ${{ secrets.NOODLE_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.KEY_ALIAS || secrets.ALIAS }}
+          NOODLE_KEY_PASSWORD: ${{ secrets.NOODLE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.KEY_PASSWORD }}
+        run: bash tools/sign-release-apk.sh
+
+      - name: Upload verified signed ARM64 APK
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: NoodleMobile-0.34.1-SNP-Studio-signed-arm64
+          if-no-files-found: error
+          retention-days: 30
+          path: build-certification/signed-release/

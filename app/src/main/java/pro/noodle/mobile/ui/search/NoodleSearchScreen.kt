@@ -1,11 +1,28 @@
 package pro.noodle.mobile.ui.search
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.InputChip
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.outlined.Search
 import android.content.res.Configuration
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -48,12 +65,19 @@ private enum class ResultSort(val title: String) {
 @Composable
 fun NoodleSearchScreen(
     vm: SearchViewModel,
-    onOpenSettings: () -> Unit = {},
 ) {
     val state by vm.state.collectAsState()
+    val newVm: NewVideosViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    val newState by newVm.state.collectAsState()
+    var showNew by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     state.playback?.let { session ->
         val client = remember(session.sourceKey, session.video.id) { vm.streamingClient(session) }
         PlayerScreen(session, client, vm::closePlayer)
+        return
+    }
+
+    if (showNew) {
+        NewVideosScreen(newVm, vm, onClose = { showNew = false })
         return
     }
 
@@ -63,6 +87,9 @@ fun NoodleSearchScreen(
     val listState = rememberLazyListState()
     var filterSheet by remember { mutableStateOf(false) }
     var errorDialog by remember { mutableStateOf(false) }
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val warnSettings by remember { pro.noodle.mobile.core.settings.AppSettingsRepository(appCtx).settings }
+        .collectAsState(initial = pro.noodle.mobile.core.settings.AppSettings())
     var sourceFilter by remember { mutableStateOf<String?>(null) }
     var durationFilter by remember { mutableStateOf(DurationFilter.ANY) }
     var sort by remember { mutableStateOf(ResultSort.SOURCE_ORDER) }
@@ -92,11 +119,23 @@ fun NoodleSearchScreen(
         }
             .distinctUntilChanged()
             .collect { lastVisible ->
-                val threshold = if (landscape && gridMode) 12 else 6
+                val threshold = if (landscape && gridMode) 18 else 12
                 if (visibleItems.isNotEmpty() && lastVisible >= visibleItems.lastIndex - threshold) {
                     vm.loadMore()
                 }
             }
+    }
+
+    // Страховка: если догрузка была пропущена из-за паузы между запросами, повторяем проверку,
+    // пока пользователь находится близко к концу списка.
+    LaunchedEffect(gridMode, state.hasMore, landscape) {
+        while (state.hasMore) {
+            kotlinx.coroutines.delay(800)
+            val last = if (gridMode) gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            else listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val threshold = if (landscape && gridMode) 18 else 12
+            if (visibleItems.isNotEmpty() && last >= visibleItems.lastIndex - threshold) vm.loadMore()
+        }
     }
 
     Column(
@@ -107,9 +146,10 @@ fun NoodleSearchScreen(
     ) {
         if (!landscape) {
             NoodleHeader(
-                errorCount = state.errors.size,
+                errorCount = if (warnSettings.showSourceWarnings) state.errors.size else 0,
+                newCount = newState.items.count { it.video.id !in newState.viewed },
                 onStatusClick = { errorDialog = true },
-                onSettingsClick = onOpenSettings,
+                onBellClick = { showNew = true },
             )
         }
 
@@ -127,6 +167,7 @@ fun NoodleSearchScreen(
                         vm.search()
                     },
                     onFilters = { filterSheet = true },
+                    filtersActive = sourceFilter != null || durationFilter != DurationFilter.ANY || sort != ResultSort.SOURCE_ORDER || !gridMode,
                     enabled = !state.loading,
                     modifier = Modifier.weight(1f),
                 )
@@ -147,7 +188,7 @@ fun NoodleSearchScreen(
                             Icon(
                                 Icons.Outlined.GridView,
                                 "Сетка",
-                                tint = if (gridMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = if (gridMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         IconButton(onClick = { gridMode = false }) {
@@ -169,88 +210,10 @@ fun NoodleSearchScreen(
                     vm.search()
                 },
                 onFilters = { filterSheet = true },
+                filtersActive = sourceFilter != null || durationFilter != DurationFilter.ANY || sort != ResultSort.SOURCE_ORDER || !gridMode,
                 enabled = !state.loading,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DurationFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = durationFilter == filter && sourceFilter == null,
-                        onClick = {
-                            durationFilter = filter
-                            if (filter != DurationFilter.ANY) sourceFilter = null
-                        },
-                        label = { Text(filter.title) },
-                    )
-                }
-                sourceNames.take(3).forEach { source ->
-                    FilterChip(
-                        selected = sourceFilter == source,
-                        onClick = {
-                            sourceFilter = if (sourceFilter == source) null else source
-                            if (sourceFilter != null) durationFilter = DurationFilter.ANY
-                        },
-                        label = { Text(shortSourceName(source), maxLines = 1) },
-                    )
-                }
-                if (sourceNames.size > 3) {
-                    AssistChip(onClick = { filterSheet = true }, label = { Text("+${sourceNames.size - 3}") })
-                }
-            }
-
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    if (state.items.isEmpty()) "Поиск по подключённым источникам" else "Найдено: ${visibleItems.size} видео",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                )
-
-                Box {
-                    OutlinedButton(
-                        onClick = { sortMenu = true },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(sort.title, style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Outlined.KeyboardArrowDown, null, modifier = Modifier.size(18.dp))
-                    }
-                    SortMenu(sort = sort, expanded = sortMenu, onDismiss = { sortMenu = false }) {
-                        sort = it
-                        sortMenu = false
-                    }
-                }
-
-                Spacer(Modifier.width(7.dp))
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                ) {
-                    Row {
-                        IconButton(onClick = { gridMode = true }) {
-                            Icon(
-                                Icons.Outlined.GridView,
-                                "Сетка",
-                                tint = if (gridMode) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(onClick = { gridMode = false }) {
-                            Icon(
-                                Icons.Outlined.ViewList,
-                                "Список",
-                                tint = if (!gridMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         if (state.loading || state.resolving || state.loadingMore) {
@@ -264,7 +227,24 @@ fun NoodleSearchScreen(
             )
         }
 
-        if (visibleItems.isEmpty() && state.items.isNotEmpty()) {
+        if (state.items.isEmpty() && !state.loading) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Outlined.Search, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+                    Text(
+                        if (state.query.isBlank()) "Что будем смотреть?" else "Ничего не найдено",
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        if (state.query.isBlank()) "Введите запрос в строку сверху и нажмите лупу или «Поиск» на клавиатуре. Поиск идёт сразу по всем включённым сайтам."
+                        else "Попробуйте другой запрос или проверьте источники.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+            }
+        } else if (visibleItems.isEmpty() && state.items.isNotEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("По выбранным фильтрам ничего нет", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -315,7 +295,21 @@ fun NoodleSearchScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Фильтры", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("Настройки выдачи", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                if (state.items.isNotEmpty()) {
+                    Text("Найдено: ${visibleItems.size} видео", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("Сортировка", style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ResultSort.entries.forEach { option ->
+                        FilterChip(selected = sort == option, onClick = { sort = option }, label = { Text(option.title) })
+                    }
+                }
+                Text("Вид", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    FilterChip(selected = gridMode, onClick = { gridMode = true }, leadingIcon = { Icon(Icons.Outlined.GridView, null) }, label = { Text("Сетка") })
+                    FilterChip(selected = !gridMode, onClick = { gridMode = false }, leadingIcon = { Icon(Icons.Outlined.ViewList, null) }, label = { Text("Список") })
+                }
                 Text("Источники", style = MaterialTheme.typography.titleMedium)
                 FilterChip(
                     selected = sourceFilter == null,
@@ -347,6 +341,8 @@ fun NoodleSearchScreen(
                         onClick = {
                             sourceFilter = null
                             durationFilter = DurationFilter.ANY
+                            sort = ResultSort.SOURCE_ORDER
+                            gridMode = true
                         },
                         modifier = Modifier.weight(1f),
                     ) { Text("Сброс") }
@@ -370,7 +366,14 @@ fun NoodleSearchScreen(
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         state.errors.take(6).forEach { e ->
-                            Text("${e.sourceName}: ${e.errorCode}", style = MaterialTheme.typography.bodySmall)
+                            val human = when {
+                                e.errorCode == "SEARCH_TIMEOUT" -> "не ответил вовремя (сайт медленный или ограничивает частые запросы)"
+                                e.errorCode == "HTTP_IO_ERROR" -> "обрыв связи с сайтом" + (e.message.takeIf { it.isNotBlank() }?.let { ": ${it.take(80)}" } ?: "")
+                                e.errorCode == "HTTP_429" -> "сайт попросил делать запросы реже (429)"
+                                e.message.isNotBlank() -> "${e.errorCode}: ${e.message.take(100)}"
+                                else -> e.errorCode
+                            }
+                            Text("${e.sourceName}: $human", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -385,6 +388,7 @@ private fun SearchField(
     onValueChange: (String) -> Unit,
     onSearch: () -> Unit,
     onFilters: () -> Unit,
+    filtersActive: Boolean = false,
     enabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -395,12 +399,25 @@ private fun SearchField(
         placeholder = { Text("Поиск по всем источникам") },
         leadingIcon = {
             IconButton(onClick = onSearch, enabled = enabled && value.isNotBlank()) {
-                Icon(Icons.Outlined.Search, "Найти")
+                Icon(
+                    Icons.Outlined.Search,
+                    "Найти",
+                    tint = if (value.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         },
         trailingIcon = {
-            IconButton(onClick = onFilters) {
-                Icon(Icons.Outlined.Tune, "Фильтры", tint = MaterialTheme.colorScheme.secondary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (value.isNotEmpty()) {
+                    IconButton(onClick = { onValueChange("") }) {
+                        Icon(Icons.Outlined.Close, "Очистить", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                IconButton(onClick = onFilters) {
+                    BadgedBox(badge = { if (filtersActive) Badge(containerColor = MaterialTheme.colorScheme.tertiary) }) {
+                        Icon(Icons.Outlined.Tune, "Настройки выдачи", tint = MaterialTheme.colorScheme.secondary)
+                    }
+                }
             }
         },
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -409,9 +426,9 @@ private fun SearchField(
         shape = MaterialTheme.shapes.extraLarge,
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = MaterialTheme.colorScheme.primary,
-            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-            focusedContainerColor = MaterialTheme.colorScheme.surface,
-            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         ),
     )
 }
@@ -437,59 +454,68 @@ private fun SortMenu(
 @Composable
 private fun NoodleHeader(
     errorCount: Int,
+    newCount: Int,
     onStatusClick: () -> Unit,
-    onSettingsClick: () -> Unit,
+    onBellClick: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF3A1478), Color(0xFF1A1240), Color(0xFF0A0E1C)))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = androidx.compose.ui.res.painterResource(pro.noodle.mobile.R.drawable.ic_launcher_foreground),
+                contentDescription = "Noodle",
+                modifier = Modifier.requiredSize(80.dp),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     "Noodle",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
                     "Mobile",
-                    style = MaterialTheme.typography.headlineMedium,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
-                Spacer(Modifier.width(8.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = MaterialTheme.shapes.large,
-                ) {
-                    Text(
-                        BuildIdentity.VERSION_NAME,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
             }
             Text(
                 "Все источники. Больше контента.",
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
-        BadgedBox(
-            badge = {
-                if (errorCount > 0) Badge { Text(errorCount.coerceAtMost(9).toString()) }
-            },
-        ) {
-            FilledTonalIconButton(onClick = onStatusClick) {
-                Icon(Icons.Outlined.NotificationsNone, "Состояние источников")
+        if (errorCount > 0) {
+            IconButton(onClick = onStatusClick) {
+                Icon(Icons.Outlined.ErrorOutline, "Состояние источников", tint = MaterialTheme.colorScheme.error)
             }
         }
-        Spacer(Modifier.width(6.dp))
-        FilledTonalIconButton(onClick = onSettingsClick) {
-            Icon(Icons.Outlined.Settings, "Настройки")
+        BadgedBox(
+            badge = {
+                if (newCount > 0) Badge(containerColor = MaterialTheme.colorScheme.tertiary, contentColor = MaterialTheme.colorScheme.onTertiary) {
+                    Text(if (newCount > 99) "99+" else newCount.toString())
+                }
+            },
+        ) {
+            FilledTonalIconButton(
+                onClick = onBellClick,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = MaterialTheme.colorScheme.primaryContainer, contentColor = MaterialTheme.colorScheme.onPrimaryContainer),
+            ) {
+                Icon(if (newCount > 0) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsNone, "Новые видео")
+            }
         }
     }
 }
@@ -516,7 +542,7 @@ private fun SearchGridCard(video: VideoItem, vm: SearchViewModel) {
                     shape = MaterialTheme.shapes.medium,
                 ) {
                     Text(
-                        shortSourceName(video.sourceName).ifBlank { "Источник" },
+                        shortSourceName(video.sourceName).ifBlank { "Источник" } + vm.altCount(video).let { if (it > 0) " +$it" else "" },
                         Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = sourceColor(video.sourceName),
@@ -551,7 +577,7 @@ private fun SearchListCard(video: VideoItem, vm: SearchViewModel) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(video.title, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Text(shortSourceName(video.sourceName), color = sourceColor(video.sourceName), style = MaterialTheme.typography.labelMedium)
+                Text(shortSourceName(video.sourceName) + vm.altCount(video).let { if (it > 0) " • ещё на $it сайт." else "" }, color = sourceColor(video.sourceName), style = MaterialTheme.typography.labelMedium)
                 if (video.views.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Visibility, null, modifier = Modifier.size(16.dp))
@@ -568,9 +594,15 @@ private fun SearchListCard(video: VideoItem, vm: SearchViewModel) {
 }
 
 @Composable
-private fun SearchPreview(video: VideoItem, vm: SearchViewModel, modifier: Modifier = Modifier) {
+internal fun SearchPreview(video: VideoItem, vm: SearchViewModel, modifier: Modifier = Modifier) {
     val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = video.thumbnailUrl) {
-        value = vm.loadThumbnail(video)
+        value = try {
+            vm.loadThumbnail(video)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
     val source = sourceColor(video.sourceName)
     Box(modifier) {
@@ -597,35 +629,20 @@ private fun SearchPreview(video: VideoItem, vm: SearchViewModel, modifier: Modif
             )
         }
 
-        Surface(
-            modifier = Modifier.align(Alignment.TopStart).padding(7.dp),
-            color = Color.Black.copy(alpha = .28f),
-            shape = MaterialTheme.shapes.small,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
-        ) {
-            Text(
-                "VIDEO",
-                Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.tertiary,
-                fontWeight = FontWeight.Bold,
-            )
-        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(44.dp)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = .45f)))),
+        )
 
-        IconButton(
-            onClick = {},
-            enabled = false,
-            modifier = Modifier.align(Alignment.TopEnd).size(36.dp),
-        ) {
-            Icon(Icons.Outlined.MoreVert, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .85f))
-        }
-
-        if (video.duration.isNotBlank()) {
+        pro.noodle.mobile.ui.download.SelectCheck(video, Modifier.align(Alignment.TopStart))
+        if (pro.noodle.mobile.core.search.CardEnricher.looksLikeTime(video.duration)) {
             Surface(
                 modifier = Modifier.align(Alignment.BottomEnd).padding(7.dp),
-                color = Color.Black.copy(alpha = .76f),
-                shape = MaterialTheme.shapes.small,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                color = Color.Black.copy(alpha = .72f),
+                shape = RoundedCornerShape(8.dp),
             ) {
                 Text(
                     video.duration,

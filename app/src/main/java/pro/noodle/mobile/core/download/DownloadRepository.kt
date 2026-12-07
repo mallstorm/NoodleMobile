@@ -35,10 +35,17 @@ class DownloadRepository(private val context: Context) {
         destinationUri: String = "",
         thumbnailUrl: String = "",
         adaptiveSelection: AdaptiveDownloadSelection = AdaptiveDownloadSelection(),
+        referer: String = "",
+        /** HLS only: save as one regular .mp4 file (needs destinationUri) instead of Media3's private offline cache. */
+        asFile: Boolean = false,
     ): String {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        val adaptive = isAdaptive(source)
+        val concat = source.parts.size > 1
+        if (concat) java.io.File(app.filesDir, "downloads/$id.parts").apply { parentFile?.mkdirs() }.writeText(source.parts.joinToString("\n"))
+        val hlsFile = !concat && asFile && destinationUri.isNotBlank() && isHls(source)
+        val adaptive = !concat && isAdaptive(source) && !hlsFile
+        SourceReferers.remember(app, id, sourceKey, referer)
         val selected = adaptiveSelection.normalized()
         val entity = DownloadEntity(
             id = id,
@@ -49,10 +56,10 @@ class DownloadRepository(private val context: Context) {
             allowCookies = policy.allowCookies,
             allowHttp = policy.allowHttp,
             destinationUri = if (adaptive) ADAPTIVE_DESTINATION else destinationUri,
-            mimeType = if (adaptive) adaptiveMime(source) else source.mimeType,
+            mimeType = if (adaptive) adaptiveMime(source) else if (hlsFile || concat) "video/mp4" else source.mimeType,
             state = DownloadState.QUEUED,
             thumbnailUrl = thumbnailUrl,
-            protocol = source.protocol,
+            protocol = if (concat) CONCAT else if (hlsFile) "hls" else source.protocol,
             videoSelectionLabel = if (adaptive) selected.videoLabel else source.label,
             videoMaxWidth = selected.maxVideoWidth,
             videoMaxHeight = selected.maxVideoHeight,
@@ -116,6 +123,7 @@ class DownloadRepository(private val context: Context) {
         } else {
             WorkManager.getInstance(app).cancelUniqueWork(workName(id))
             DownloadWorker.partialFile(app, id).delete()
+            DownloadWorker.cleanupParts(app, id)
             item?.localFilePath?.takeIf { it.startsWith(app.filesDir.absolutePath) }?.let { java.io.File(it).delete() }
         }
         dao.delete(id)
@@ -130,13 +138,14 @@ class DownloadRepository(private val context: Context) {
         sourceKey: String,
         selection: AdaptiveDownloadSelection,
     ) {
-        val maxParallel = AppSettingsRepository(app).settings.first().parallelDownloads.coerceIn(1, 3)
+        val maxParallel = AppSettingsRepository(app).settings.first().parallelDownloads.coerceIn(1, 10)
         // Media3 DownloadManager is thread-affine. All manager access must happen on the
         // main looper because the singleton is created and serviced there by DownloadService.
         withContext(Dispatchers.Main.immediate) {
             MediaDownloadRuntime.manager(app).maxParallelDownloads = maxParallel
         }
-        when (val plan = planner.plan(id, source, policy, sourceKey, selection)) {
+        val referer = SourceReferers.forDownload(app, id, sourceKey)
+        when (val plan = planner.plan(id, source, policy, sourceKey, selection, referer)) {
             is AdaptivePlanResult.Ready -> DownloadService.sendAddDownload(app, NoodleDownloadService::class.java, plan.request, true)
             is AdaptivePlanResult.Failed -> dao.updateProgress(
                 id,
@@ -188,6 +197,9 @@ class DownloadRepository(private val context: Context) {
         WorkManager.getInstance(app).enqueueUniqueWork(workName(id), ExistingWorkPolicy.REPLACE, request)
     }
 
+    fun isHls(source: MediaSource): Boolean =
+        source.protocol.equals("hls", true) || source.url.substringBefore('?').endsWith(".m3u8", true) || source.mimeType.contains("mpegurl", true)
+
     fun isAdaptive(source: MediaSource): Boolean =
         source.protocol.equals("hls", true) || source.protocol.equals("dash", true) ||
             source.url.contains(".m3u8", true) || source.url.contains(".mpd", true) ||
@@ -201,5 +213,10 @@ class DownloadRepository(private val context: Context) {
     private fun DownloadEntity.isAdaptive() = destinationUri == ADAPTIVE_DESTINATION
     private fun workName(id: String) = "noodle-download-$id"
 
-    companion object { const val ADAPTIVE_DESTINATION = "media3://adaptive" }
+    companion object {
+        const val ADAPTIVE_DESTINATION = "media3://adaptive"
+        const val CONCAT = "concat"
+        fun readParts(context: android.content.Context, id: String): List<String> =
+            runCatching { java.io.File(context.filesDir, "downloads/$id.parts").readText().lines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
+    }
 }

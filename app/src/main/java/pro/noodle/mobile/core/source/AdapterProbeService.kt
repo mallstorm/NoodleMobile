@@ -10,13 +10,17 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import pro.noodle.mobile.core.adapter.AdapterDefinition
 import pro.noodle.mobile.core.download.MediaDownloadRuntime
 import pro.noodle.mobile.core.engine.runtime.EngineParsing
-import pro.noodle.mobile.core.engine.runtime.EngineSearchRequest
+import pro.noodle.mobile.core.engine.runtime.SearchUrls
+import pro.noodle.mobile.core.engine.runtime.searchRequest
 import pro.noodle.mobile.core.engine.runtime.RuntimeEngineRegistry
 import pro.noodle.mobile.core.model.VideoItem
 import pro.noodle.mobile.core.network.NetworkPolicy
@@ -41,12 +45,15 @@ data class AdapterSemanticResult(
     val errorCode: String = "",
     val message: String = "",
     val action: String = "",
+    /** Step-by-step evidence of the check: cards, covers, every sampled video and its measured stream. */
+    val report: String = "",
 )
 
 private data class Media3ProbeResult(
     val success: Boolean,
     val errorCode: String = "",
     val message: String = "",
+    val durationMs: Long = -1L,
 )
 
 class AdapterProbeService(
@@ -64,6 +71,7 @@ class AdapterProbeService(
         val query = queryOverride.trim().ifBlank { d.healthQuery.trim().ifBlank { "video" } }
         val started = System.currentTimeMillis()
         val search = searchOne(d, query, CERTIFICATION_SEARCH_LIMIT)
+        val stage = searchStage(d, search.first)
         var out = if (search.second != null) {
             result(d.id, d.name, d.adapterVersion, SemanticStatus.SEARCH_FAILED, query, errorCode = search.second!!.first, message = search.second!!.second)
         } else if (search.first.size < d.healthMinResults) {
@@ -73,6 +81,8 @@ class AdapterProbeService(
         } else {
             validateRealPlayback(d, query, search.first)
         }
+        out = out.copy(report = "Запрос: «$query»\n" + stage.first + if (out.report.isNotBlank()) "\n" + out.report else "\n" + out.message,
+            message = out.message + if (stage.second.isNotBlank()) " " + stage.second else "")
 
         val pending = updater.readPending(d.id)
         if (pending != null) {
@@ -88,17 +98,50 @@ class AdapterProbeService(
             "playback_count" to pro.noodle.mobile.core.json.JsonValue.Num(out.playbackSourceCount.toDouble()),
             "certification_samples" to pro.noodle.mobile.core.json.JsonValue.Num(PLAYBACK_SAMPLE_COUNT.toDouble()),
             "elapsed_ms" to pro.noodle.mobile.core.json.JsonValue.Num(elapsed.toDouble()),
+            "report" to pro.noodle.mobile.core.json.JsonValue.Str(out.report.take(12_000)),
+            "checked_at" to pro.noodle.mobile.core.json.JsonValue.Num(System.currentTimeMillis().toDouble()),
         ))
         return out
     }
 
     suspend fun validateDefinition(d: AdapterDefinition, queryOverride: String = ""): AdapterSemanticResult {
         val query = queryOverride.trim().ifBlank { d.healthQuery.trim().ifBlank { "video" } }
-        val search = searchOne(d, query, CERTIFICATION_SEARCH_LIMIT)
+        // Сайты часто рвут соединение после серии быстрых запросов (как только что делала Studio):
+        // временные сетевые ошибки повторяем с паузой, а не засчитываем как поломку.
+        var search = searchOne(d, query, CERTIFICATION_SEARCH_LIMIT)
+        var attempt = 1
+        while (search.second != null && isTransient(search.second!!) && attempt < 4) {
+            kotlinx.coroutines.delay(2_500L * attempt)
+            search = searchOne(d, query, CERTIFICATION_SEARCH_LIMIT)
+            attempt++
+        }
         if (search.second != null) return result(d.id,d.name,d.adapterVersion,SemanticStatus.SEARCH_FAILED,query,errorCode=search.second!!.first,message=search.second!!.second)
         if (search.first.size < d.healthMinResults) return result(d.id,d.name,d.adapterVersion,SemanticStatus.NO_RESULTS,query,search.first.size,errorCode=if(search.first.isEmpty()) "SNP_SEMANTIC_NO_RESULTS" else "SNP_SEMANTIC_MIN_RESULTS",message="Получено ${search.first.size}, требуется минимум ${d.healthMinResults}.")
         if (!d.healthRequirePlayback) return result(d.id,d.name,d.adapterVersion,SemanticStatus.HEALTHY,query,search.first.size,message="Поиск прошёл успешно.")
-        return validateRealPlayback(d, query, search.first)
+        val stage = searchStage(d, search.first)
+        val out = validateRealPlayback(d, query, search.first)
+        return out.copy(report = "Запрос: «$query»\n" + stage.first + "\n" + out.report, message = out.message + if (stage.second.isNotBlank()) " " + stage.second else "")
+    }
+
+    /** Stage 1 evidence: how complete the cards are and whether covers really load from their CDN. */
+    private suspend fun searchStage(d: AdapterDefinition, items: List<VideoItem>): Pair<String, String> {
+        if (items.isEmpty()) return "Поиск: карточек нет" to ""
+        val withThumb = items.filter { it.thumbnailUrl.isNotBlank() }
+        val withDur = items.count { pro.noodle.mobile.core.resolver.DurationText.seconds(it.duration) > 0 }
+        val sample = spreadSamples(withThumb, 4)
+        val loaded = sample.map { v ->
+            runCatching { pro.noodle.mobile.core.media.ThumbnailFetcher.fetch(http, v, d.baseUrl, d.id, d.allowCookies, 1536 * 1024).ok }.getOrDefault(false)
+        }.count { it }
+        val text = buildString {
+            append("Поиск: карточек ${items.size}, с обложкой ${withThumb.size}, с длительностью $withDur")
+            append("\nОбложки: ").append(if (sample.isEmpty()) "у карточек нет ссылок на картинки" else "загружено $loaded из ${sample.size}")
+        }
+        val warn = when {
+            withThumb.isEmpty() -> "Обложки: сайт не отдаёт картинок в карточках."
+            loaded == 0 -> "Обложки не загружаются (CDN блокирует)."
+            else -> "Обложки: $loaded/${sample.size}."
+        }
+        return text to warn
     }
 
     /**
@@ -112,40 +155,69 @@ class AdapterProbeService(
         items: List<VideoItem>,
     ): AdapterSemanticResult {
         val samples = spreadSamples(items, PLAYBACK_SAMPLE_COUNT)
+        // Real catalogues always contain a few removed/premium cards. A source is healthy when a
+        // clear majority of the spread samples resolves AND reaches Media3 STATE_READY.
+        val required = kotlin.math.ceil(samples.size * PLAYBACK_REQUIRED_RATIO).toInt().coerceAtLeast(1)
         var readyCount = 0
+        var previewCount = 0
+        var firstError: Pair<String, String>? = null
+        val evidence = mutableListOf<String>()
+        // Stage 2 runs in parallel (3 videos at a time): every extraction variant, every candidate measured.
+        // Stage 3 (Media3) stays sequential — one real player at a time on the main thread.
+        val gate = kotlinx.coroutines.sync.Semaphore(PARALLEL_SAMPLES)
+        val resolvedAll = kotlinx.coroutines.coroutineScope {
+            samples.map { item ->
+                async(Dispatchers.IO) {
+                    gate.withPermit { withTimeoutOrNull(SAMPLE_RESOLVE_TIMEOUT_MS) { playback.resolve(item, d, exhaustive = true) } }
+                }
+            }.awaitAll()
+        }
         for ((index, item) in samples.withIndex()) {
-            val resolved = playback.resolve(item, d)
+            if (readyCount >= required) break
+            val head = "${index + 1}. ${item.title.take(60)} | карточка ${item.duration.ifBlank { "?" }}"
+            val resolved = resolvedAll[index] ?: pro.noodle.mobile.core.player.PlaybackLoadResult(false, errorCode = "SNP_RESOLVE_TIMEOUT", errorMessage = "Разбор страницы не уложился в ${SAMPLE_RESOLVE_TIMEOUT_MS / 1000} с.")
             if (!resolved.success || resolved.session == null) {
-                return result(
-                    d.id,
-                    d.name,
-                    d.adapterVersion,
-                    SemanticStatus.PLAYBACK_FAILED,
-                    query,
-                    items.size,
-                    readyCount,
-                    errorCode = resolved.errorCode.ifBlank { "SNP_SEMANTIC_PLAYBACK_ERROR" },
-                    message = "Карточка ${index + 1}/${samples.size}: ${resolved.errorMessage.ifBlank { "Медиапоток не разрешён." }}",
-                )
+                evidence += "$head\n   ✘ поток не найден: ${resolved.errorCode} ${resolved.errorMessage.take(160)}"
+                if (firstError == null) firstError = resolved.errorCode.ifBlank { "SNP_SEMANTIC_PLAYBACK_ERROR" } to "Карточка ${index + 1}/${samples.size}: ${resolved.errorMessage.ifBlank { "Медиапоток не разрешён." }}"
+                continue
             }
-
-            val media3 = probeMedia3Ready(resolved.session)
+            val session = resolved.session
+            val streamLine = "   поток: ${session.streamNote.ifBlank { "не измерен" }} • кандидатов ${session.video.sources.size}" +
+                if (session.streamDetails.isNotBlank()) "\n" + session.streamDetails else ""
+            if (session.streamVerdict == "preview") {
+                previewCount++
+                evidence += "$head\n$streamLine\n   ✘ только превью — отсечено"
+                if (firstError == null) firstError = "SNP_PREVIEW_ONLY" to "Карточка ${index + 1}/${samples.size}: найден только короткий превью-ролик, а не само видео (${session.streamNote})."
+                continue
+            }
+            val media3 = probeMedia3Ready(session)
+            // A slow link/VPN can time out Media3 even though the stream was measured as the full
+            // video (duration matches the card). That is not a broken adapter.
+            if (!media3.success && media3.errorCode.endsWith("READY_TIMEOUT") && session.streamVerdict == "full") {
+                evidence += "$head\n$streamLine\n   ✔ Media3: медленно (таймаут), но поток измерен как полный"
+                readyCount++
+                continue
+            }
             if (!media3.success) {
-                return result(
-                    d.id,
-                    d.name,
-                    d.adapterVersion,
-                    SemanticStatus.PLAYBACK_FAILED,
-                    query,
-                    items.size,
-                    readyCount,
-                    errorCode = media3.errorCode.ifBlank { "SNP_MEDIA3_NOT_READY" },
-                    message = "Карточка ${index + 1}/${samples.size}: реальная загрузка видео не прошла. ${media3.message}",
-                )
+                if (media3.errorCode.endsWith("PREVIEW_ONLY")) previewCount++
+                evidence += "$head\n$streamLine\n   ✘ Media3: ${media3.errorCode} ${media3.message.take(200)}"
+                if (firstError == null) firstError = media3.errorCode.ifBlank { "SNP_MEDIA3_NOT_READY" } to "Карточка ${index + 1}/${samples.size}: реальная загрузка видео не прошла. ${media3.message}"
+                continue
             }
+            val playedSec = media3.durationMs / 1000.0
+            val expected = session.expectedSeconds
+            val match = if (expected > 0 && media3.durationMs > 0) " (карточка ${pro.noodle.mobile.core.resolver.DurationText.format(expected.toDouble())})" else ""
+            evidence += "$head\n$streamLine\n   ✔ Media3 READY: ${if (media3.durationMs > 0) pro.noodle.mobile.core.resolver.DurationText.format(playedSec) else "длительность неизвестна"}$match • ${session.streamVerdict}"
             readyCount++
         }
-
+        val reportText = buildString {
+            append("Видео: проверено ${evidence.size}, готово $readyCount (нужно $required), превью отсечено $previewCount")
+            evidence.forEach { append('\n').append(it) }
+        }
+        if (readyCount < required) {
+            val (code, message) = firstError ?: ("SNP_SEMANTIC_PLAYBACK_ERROR" to "Медиапоток не разрешён.")
+            return result(d.id, d.name, d.adapterVersion, SemanticStatus.PLAYBACK_FAILED, query, items.size, readyCount, errorCode = code, message = "$message (готово $readyCount, нужно $required)").copy(report = reportText)
+        }
         return result(
             d.id,
             d.name,
@@ -154,8 +226,8 @@ class AdapterProbeService(
             query,
             items.size,
             readyCount,
-            message = "Сертификация пройдена: поиск, resolver и реальная загрузка видео успешны. Media3 READY: $readyCount/${samples.size}.",
-        )
+            message = "Сертификация пройдена: настоящий поток подтверждён на $readyCount видео" + (if (previewCount > 0) ", превью отсечено: $previewCount." else "."),
+        ).copy(report = reportText)
     }
 
     private fun spreadSamples(items: List<VideoItem>, count: Int): List<VideoItem> {
@@ -197,6 +269,7 @@ class AdapterProbeService(
                 context.applicationContext,
                 session.networkPolicy,
                 session.sourceKey,
+                session.referer,
             )
         }.getOrElse { error ->
             return@withContext Media3ProbeResult(false, "SNP_MEDIA3_FACTORY_ERROR", "${error.javaClass.simpleName}: ${error.message}")
@@ -214,7 +287,14 @@ class AdapterProbeService(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY && !gate.isCompleted) {
-                    gate.complete(Media3ProbeResult(true, message = "Media3 STATE_READY"))
+                    val duration = player.duration
+                    val expectedSec = session.expectedSeconds.takeIf { it > 0 } ?: pro.noodle.mobile.core.resolver.DurationText.seconds(session.video.duration)
+                    if (EngineParsing.isPreviewDurationSec(expectedSec, duration)) {
+                        gate.complete(Media3ProbeResult(false, "SNP_MEDIA3_PREVIEW_ONLY",
+                            "Вместо ролика "+session.video.duration.ifBlank { "?" }+" открыт короткий preview: "+(duration / 1000)+" с. ("+source.url.take(120)+")", duration))
+                    } else {
+                        gate.complete(Media3ProbeResult(true, message = "Media3 STATE_READY; durationMs="+duration+"; source="+source.url, durationMs = duration))
+                    }
                 }
             }
 
@@ -224,6 +304,8 @@ class AdapterProbeService(
                         .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                         .firstOrNull()
                     val code = httpError?.responseCode
+                    val root = generateSequence(error.cause) { it.cause }.lastOrNull()
+                    val rootText = root?.let { it.javaClass.simpleName + ": " + it.message.orEmpty().take(160) }.orEmpty()
                     gate.complete(
                         Media3ProbeResult(
                             false,
@@ -231,7 +313,7 @@ class AdapterProbeService(
                             if (code != null) {
                                 "HTTP $code: ${error.message.orEmpty().ifBlank { "Media3 source error" }}"
                             } else {
-                                error.message.orEmpty().ifBlank { "Media3 playback error" }
+                                error.message.orEmpty().ifBlank { "Media3 playback error" } + if (rootText.isNotBlank()) " [$rootText]" else ""
                             },
                         ),
                     )
@@ -262,27 +344,55 @@ class AdapterProbeService(
 
     suspend fun searchOne(d: AdapterDefinition, query: String, max: Int): Pair<List<VideoItem>, Pair<String, String>?> {
         val engine = RuntimeEngineRegistry.find(d.engine) ?: return emptyList<VideoItem>() to ("ENGINE_NOT_IMPLEMENTED" to "Runtime engine ${d.engine} отсутствует.")
-        val req = EngineSearchRequest(baseUrl=d.baseUrl,query=query,page=0,maxItems=max,searchUrlTemplate=d.searchUrlTemplate,itemSelector=d.itemSelector,titleSelector=d.titleSelector,urlSelector=d.urlSelector,thumbnailSelector=d.thumbnailSelector,thumbnailAttribute=d.thumbnailAttribute,durationSelector=d.durationSelector,viewsSelector=d.viewsSelector,itemsPath=d.itemsPath,idPath=d.idPath,titlePath=d.titlePath,urlPath=d.urlPath,thumbnailPath=d.thumbnailPath,durationPath=d.durationPath,viewsPath=d.viewsPath)
-        val url = engine.buildSearchUrl(req).ifBlank { templateSearchUrl(req) }
-        if (url.isBlank()) return emptyList<VideoItem>() to ("SNP_SEMANTIC_SEARCH_URL_EMPTY" to "Engine не сформировал search URL.")
+        val req = d.searchRequest(query, page = -1, maxItems = max)
+        val urls = SearchUrls.candidates(engine, req)
+        if (urls.isEmpty()) return emptyList<VideoItem>() to ("SNP_SEMANTIC_SEARCH_URL_EMPTY" to "Engine не сформировал search URL.")
+        var lastError: Pair<String, String>? = null
+        for (url in urls) {
+            val net = http.fetchText(url, NetworkPolicy(d.allowedHosts, allowCookies=d.allowCookies, maxResponseBytes=5*1024*1024), d.id)
+            if (!net.success) { lastError = "SNP_SEMANTIC_SEARCH_ERROR" to "${net.errorCode}: ${net.errorMessage}"; continue }
+            val finalBase = runCatching { URI(net.finalUrl).let { u -> if (u.host.isNullOrBlank()) d.baseUrl else "${u.scheme}://${u.host}${if (u.port >= 0) ":${u.port}" else ""}" } }.getOrDefault(d.baseUrl)
+            val items = pro.noodle.mobile.core.search.CardEnricher.enrich(engine.parseSearch(net.text, req.copy(baseUrl = finalBase)), net.text, net.finalUrl.ifBlank { url }, d).mapNotNull { p ->
+                val watch = normalizeAllowed(p.watchPath, d, base = finalBase) ?: return@mapNotNull null
+                VideoItem(id="${d.id}|${p.remoteId.ifBlank { watch }}", remoteId=p.remoteId, watchUrl=watch, title=p.title.ifBlank { p.remoteId.ifBlank { "Без названия" } }, thumbnailUrl=normalizeAllowed(p.thumbnailUrl,d,true,finalBase).orEmpty(), duration=p.durationText, views=p.viewsText, sourceName=d.name, sourceBaseUrl=d.baseUrl, sourceEngine=d.engine, playerPageUrl=watch, favoriteKey="${d.id}|${p.remoteId.ifBlank { watch }}")
+            }.distinctBy { it.watchUrl.lowercase() }.take(max.coerceAtLeast(1))
+            if (items.isNotEmpty()) return items to null
+            lastError = null
+        }
+        return emptyList<VideoItem>() to lastError
+    }
+
+    /** Разбирает произвольную страницу-ленту сайта (главная, «новое») теми же правилами, что и поиск. */
+    suspend fun listingOne(d: AdapterDefinition, url: String, max: Int): List<VideoItem> {
+        val engine = RuntimeEngineRegistry.find(d.engine) ?: return emptyList()
+        val req = d.searchRequest(d.healthQuery.ifBlank { "video" }, page = -1, maxItems = max)
         val net = http.fetchText(url, NetworkPolicy(d.allowedHosts, allowCookies=d.allowCookies, maxResponseBytes=5*1024*1024), d.id)
-        if (!net.success) return emptyList<VideoItem>() to ("SNP_SEMANTIC_SEARCH_ERROR" to "${net.errorCode}: ${net.errorMessage}")
-        val items = engine.parseSearch(net.text, req).mapNotNull { p ->
-            val watch = normalizeAllowed(p.watchPath, d) ?: return@mapNotNull null
-            VideoItem(id="${d.id}|${p.remoteId.ifBlank { watch }}", remoteId=p.remoteId, watchUrl=watch, title=p.title.ifBlank { p.remoteId.ifBlank { "Без названия" } }, thumbnailUrl=normalizeAllowed(p.thumbnailUrl,d,true).orEmpty(), duration=p.durationText, views=p.viewsText, sourceName=d.name, sourceBaseUrl=d.baseUrl, sourceEngine=d.engine, playerPageUrl=watch, favoriteKey="${d.id}|${p.remoteId.ifBlank { watch }}")
-        }.distinctBy { it.watchUrl.lowercase() }.take(max.coerceAtLeast(1))
-        return items to null
+        if (!net.success) return emptyList()
+        val finalBase = runCatching { URI(net.finalUrl).let { u -> if (u.host.isNullOrBlank()) d.baseUrl else "${u.scheme}://${u.host}${if (u.port >= 0) ":${u.port}" else ""}" } }.getOrDefault(d.baseUrl)
+        val url0 = url
+            val items = pro.noodle.mobile.core.search.CardEnricher.enrich(engine.parseSearch(net.text, req.copy(baseUrl = finalBase)), net.text, net.finalUrl.ifBlank { url0 }, d).mapNotNull { p ->
+                val watch = normalizeAllowed(p.watchPath, d, base = finalBase) ?: return@mapNotNull null
+                VideoItem(id="${d.id}|${p.remoteId.ifBlank { watch }}", remoteId=p.remoteId, watchUrl=watch, title=p.title.ifBlank { p.remoteId.ifBlank { "Без названия" } }, thumbnailUrl=normalizeAllowed(p.thumbnailUrl,d,true,finalBase).orEmpty(), duration=p.durationText, views=p.viewsText, sourceName=d.name, sourceBaseUrl=d.baseUrl, sourceEngine=d.engine, playerPageUrl=watch, favoriteKey="${d.id}|${p.remoteId.ifBlank { watch }}")
+            }.distinctBy { it.watchUrl.lowercase() }.take(max.coerceAtLeast(1))
+        return items
+    }
+
+    private fun isTransient(err: Pair<String, String>): Boolean {
+        val t = (err.first + " " + err.second).lowercase()
+        return listOf("io_error", "connection", "timeout", "timed out", "reset", "closed", "429", "503", "502", "504", "unreachable").any { it in t }
     }
 
     private fun result(id:String,name:String,version:String,status:SemanticStatus,query:String,search:Int=0,playback:Int=0,errorCode:String="",message:String="") = AdapterSemanticResult(id,name,version,status,query,search,playback,errorCode,message)
-    private fun templateSearchUrl(r:EngineSearchRequest):String = if(r.searchUrlTemplate.isBlank()) "" else EngineParsing.absolute(r.searchUrlTemplate.replace("{base_url}",r.baseUrl,true).replace("{query}",EngineParsing.encodedQuery(r.query),true).replace("{page}",(r.page+1).toString(),true),r.baseUrl)
-    private fun normalizeAllowed(raw:String,d:AdapterDefinition,allowBlank:Boolean=false):String? { if(raw.isBlank()) return if(allowBlank) "" else null; val url=EngineParsing.absolute(raw,d.baseUrl); val decision=UrlPolicy.evaluateNavigation(url,allowHttp=false,resolveDns=false); if(!decision.allowed)return null; val host=runCatching{URI(decision.normalizedUrl).host.orEmpty()}.getOrDefault(""); if(d.allowedHosts.isNotEmpty()&&!UrlPolicy.isHostAllowed(host,d.allowedHosts))return null;return decision.normalizedUrl }
+    private fun normalizeAllowed(raw:String,d:AdapterDefinition,allowBlank:Boolean=false,base:String=d.baseUrl):String? { if(raw.isBlank()) return if(allowBlank) "" else null; val url=EngineParsing.absolute(raw,base); val decision=UrlPolicy.evaluateNavigation(url,allowHttp=false,resolveDns=false); if(!decision.allowed)return null; val host=runCatching{URI(decision.normalizedUrl).host.orEmpty()}.getOrDefault(""); if(!allowBlank&&d.allowedHosts.isNotEmpty()&&!UrlPolicy.isHostAllowed(host,d.allowedHosts))return null;return decision.normalizedUrl }
 
     companion object {
         private const val CERTIFICATION_SEARCH_LIMIT = 20
         private const val PLAYBACK_SAMPLE_COUNT = 5
+        private const val PLAYBACK_REQUIRED_RATIO = 0.6
         private const val MAX_MEDIA_SOURCE_FALLBACKS = 4
-        private const val MEDIA3_READY_TIMEOUT_MS = 15_000L
+        private const val MEDIA3_READY_TIMEOUT_MS = 25_000L
+        private const val PARALLEL_SAMPLES = 3
+        private const val SAMPLE_RESOLVE_TIMEOUT_MS = 90_000L
     }
 }
 

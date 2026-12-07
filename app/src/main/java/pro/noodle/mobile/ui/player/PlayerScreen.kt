@@ -1,5 +1,8 @@
 package pro.noodle.mobile.ui.player
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.material3.FilterChip
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -11,6 +14,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -37,11 +41,16 @@ import pro.noodle.mobile.core.download.AdaptiveDownloadSelection
 import pro.noodle.mobile.core.download.DownloadRepository
 import pro.noodle.mobile.core.download.MediaDownloadRuntime
 import pro.noodle.mobile.core.model.MediaSource
+import pro.noodle.mobile.core.engine.runtime.EngineParsing
 import pro.noodle.mobile.core.model.VideoItem
 import pro.noodle.mobile.core.network.SecureHttpClient
 import pro.noodle.mobile.core.player.PlaybackRepository
 import pro.noodle.mobile.core.player.PlaybackSession
+import pro.noodle.mobile.core.player.PlaybackLogStore
+import pro.noodle.mobile.core.player.StreamRuleStore
 import pro.noodle.mobile.core.search.BundledSearchRepository
+import pro.noodle.mobile.core.similar.FrameGrabber
+import pro.noodle.mobile.ui.sources.StudioRequest
 import pro.noodle.mobile.core.settings.AppSettings
 import pro.noodle.mobile.core.settings.AppSettingsRepository
 import pro.noodle.mobile.core.source.SourceRuntimeDiagnosticsStore
@@ -68,24 +77,40 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
     val isFollowed = activeSession.sourceKey in appSettings.followedSources
 
     DisposableEffect(Unit) {
-        onDispose { ioScope.cancel() }
+        onDispose { ioScope.cancel(); PlayerChromeState.mirrored = false }
     }
 
     var message by remember { mutableStateOf("") }
     var fullscreen by remember { mutableStateOf(false) }
     var showPlaybackSettings by remember { mutableStateOf(false) }
+    var showEqualizer by remember { mutableStateOf(false) }
     var selectedVariant by remember(video.id) { mutableIntStateOf(-1) }
     var selectedAudio by remember(video.id) { mutableIntStateOf(-1) }
     var selectedText by remember(video.id) { mutableIntStateOf(-1) }
     var pendingDownload by remember { mutableStateOf<MediaSource?>(null) }
+    var pendingSelection by remember { mutableStateOf<AdaptiveDownloadSelection?>(null) }
+    var pendingAsFile by remember { mutableStateOf(false) }
     var showAdaptiveDownloadDialog by remember { mutableStateOf(false) }
     var failedSourceUrls by remember(video.id) { mutableStateOf<Set<String>>(emptySet()) }
     var resolverRecoveryAttempts by remember(video.id) { mutableIntStateOf(0) }
     var handoffPositionMs by remember(video.id) { mutableLongStateOf(0L) }
+    var showStreamReport by remember { mutableStateOf(false) }
+    var frameJpeg by remember { mutableStateOf<ByteArray?>(null) }
+    var frameBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    val uiScope = rememberCoroutineScope()
+    var networkRetries by remember(video.id) { mutableIntStateOf(0) }
+    var attemptStartMs by remember { mutableLongStateOf(0L) }
+    var liveDurationMs by remember(video.id) { mutableLongStateOf(0L) }
+    val ruleStore = remember { StreamRuleStore(context.applicationContext) }
+    val logStore = remember { PlaybackLogStore(context.applicationContext) }
 
     val createDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/*")) { uri ->
         val src = pendingDownload
+        val selection = pendingSelection
+        val asFile = pendingAsFile
         pendingDownload = null
+        pendingSelection = null
+        pendingAsFile = false
         if (uri != null && src != null) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
@@ -101,6 +126,9 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
                     activeSession.sourceKey,
                     uri.toString(),
                     video.thumbnailUrl,
+                    adaptiveSelection = selection ?: AdaptiveDownloadSelection(),
+                    referer = activeSession.referer,
+                    asFile = asFile,
                 )
                 withContext(Dispatchers.Main) { message = "Добавлено в загрузки" }
             }
@@ -125,6 +153,7 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
             context.applicationContext,
             activeSession.networkPolicy,
             activeSession.sourceKey,
+            activeSession.referer,
         )
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -136,20 +165,45 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         ExoPlayer.Builder(context)
+            .setRenderersFactory(pro.noodle.mobile.core.audio.AudioEq.renderersFactory(context))
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+            .setAudioAttributes(
+                androidx.media3.common.AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
+                true,
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }
 
     var restoredPosition by remember(video.id) { mutableLongStateOf(0L) }
+    // The saved position is read BEFORE the first prepare(), so the stream is loaded once and
+    // starts exactly where the user left off (previously it loaded from 0 and then re-prepared).
+    var positionReady by remember(video.id) { mutableStateOf(false) }
     LaunchedEffect(video.id, appSettings.rememberPlaybackPosition) {
         restoredPosition = if (appSettings.rememberPlaybackPosition) {
             withContext(Dispatchers.IO) { userRepo.playbackPosition(key)?.positionMs ?: 0L }
         } else 0L
+        positionReady = true
+        if (restoredPosition > 5_000L) message = "Продолжаем с ${formatClock(restoredPosition)}"
+    }
+
+    // Persist progress periodically so it survives process death, and keep History progress bars real.
+    LaunchedEffect(player, appSettings.rememberPlaybackPosition) {
+        if (!appSettings.rememberPlaybackPosition) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(10_000)
+            if (!player.isPlaying) continue
+            val pos = player.currentPosition.coerceAtLeast(0)
+            val dur = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
+            ioScope.launch { runCatching { userRepo.savePlaybackPosition(key, pos, dur); userRepo.saveHistory(video, pos, dur) } }
+        }
     }
 
     fun mediaItemFor(s: MediaSource): MediaItem {
         val builder = MediaItem.Builder().setUri(Uri.parse(s.url))
+            .setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(video.title).setArtist(video.sourceName).build())
         if (s.mimeType.isNotBlank()) builder.setMimeType(s.mimeType)
         val subtitles = video.textTracks.map { t ->
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(t.url))
@@ -165,29 +219,147 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
         return builder.build()
     }
 
-    LaunchedEffect(player, source.url, restoredPosition) {
+    LaunchedEffect(player, source.url, positionReady) {
+        if (!positionReady) return@LaunchedEffect
+        val firstLoad = player.mediaItemCount == 0
         val old = handoffPositionMs.takeIf { it > 0L }
             ?: player.currentPosition.takeIf { it > 0 }
             ?: restoredPosition
         val wasPlaying = player.playWhenReady
-        player.setMediaItem(mediaItemFor(source), old.coerceAtLeast(0))
+        if (source.parts.size > 1) {
+            // Фильм из частей: один таймлайн с общей длительностью, перемотка по всему фильму.
+            val dsf = MediaDownloadRuntime.cacheDataSourceFactory(context.applicationContext, activeSession.networkPolicy, activeSession.sourceKey, activeSession.referer)
+            val builder = androidx.media3.exoplayer.source.ConcatenatingMediaSource2.Builder()
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dsf))
+                .setMediaItem(mediaItemFor(source))
+            // Progressive-части обязаны иметь начальную длительность-заглушку; настоящая подставится после загрузки.
+            val known = source.partDurationsMs.filter { it > 0 }
+            val fallback = if (known.isNotEmpty()) known.average().toLong() else 30 * 60_000L
+            source.parts.forEachIndexed { i, u ->
+                val d = source.partDurationsMs.getOrNull(i)?.takeIf { it > 0 } ?: fallback
+                builder.add(MediaItem.Builder().setUri(Uri.parse(u)).setMimeType(MimeTypes.VIDEO_MP4).build(), d)
+            }
+            val concat = runCatching { builder.build() }.getOrNull()
+            if (concat != null) player.setMediaSource(concat, old.coerceAtLeast(0))
+            else player.setMediaItem(mediaItemFor(source.copy(url = source.parts.first())), old.coerceAtLeast(0))
+        } else {
+            player.setMediaItem(mediaItemFor(source), old.coerceAtLeast(0))
+        }
+        attemptStartMs = android.os.SystemClock.elapsedRealtime()
         player.prepare()
-        player.playWhenReady = wasPlaying || old == 0L
+        player.playWhenReady = firstLoad || wasPlaying || old == 0L
         handoffPositionMs = 0L
     }
 
+    // Полноэкранный режим: «липкий» иммерсив. Режим по умолчанию (BEHAVIOR_DEFAULT) заново показывает
+    // системные панели при ЛЮБОМ касании экрана — поэтому статус-бар возвращался сразу после тапа по плееру
+    // или по кнопке «Полный экран». Здесь панели скрываются насовсем и выезжают только свайпом от края.
+    val screenOrientation = androidx.compose.ui.platform.LocalConfiguration.current.orientation
     DisposableEffect(fullscreen, activity) {
-        activity?.window?.let { window ->
-            val controller = WindowInsetsControllerCompat(window, window.decorView)
-            if (fullscreen) controller.hide(WindowInsetsCompat.Type.systemBars())
-            else controller.show(WindowInsetsCompat.Type.systemBars())
+        val window = activity?.window
+        val controller = window?.let { WindowInsetsControllerCompat(it, it.decorView) }
+        val oldBehavior = controller?.systemBarsBehavior
+        val oldBackground = window?.decorView?.background?.constantState?.newDrawable()
+        if (window != null && controller != null) {
+            if (fullscreen) {
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    val lp = window.attributes
+                    lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    window.attributes = lp
+                }
+                window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
         }
         onDispose {
-            if (fullscreen) {
-                activity?.window?.let { window ->
-                    WindowInsetsControllerCompat(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+            if (fullscreen && window != null && controller != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                if (oldBehavior != null) controller.systemBarsBehavior = oldBehavior
+                if (oldBackground != null) window.setBackgroundDrawable(oldBackground)
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    val lp = window.attributes
+                    lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                    window.attributes = lp
                 }
             }
+        }
+    }
+    // Некоторые оболочки (MIUI и др.) теряют hide(), вызванный посреди анимации поворота, — повторяем.
+    LaunchedEffect(fullscreen, screenOrientation, activity) {
+        if (fullscreen) {
+            val window = activity?.window ?: return@LaunchedEffect
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            for (d in longArrayOf(120, 350, 800)) {
+                kotlinx.coroutines.delay(d)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    LaunchedEffect(player) {
+        while (true) {
+            liveDurationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: liveDurationMs
+            kotlinx.coroutines.delay(1_000)
+        }
+    }
+
+    fun humanError(error: PlaybackException): String {
+        val reason = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "нет связи с сервером видео"
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "сервер видео отказал в доступе или поток устарел"
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "файл видео не найден"
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "файл повреждён или формат не поддерживается"
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED -> "устройство не смогло декодировать видео"
+            else -> error.message.orEmpty().ifBlank { "ошибка воспроизведения" }
+        }
+        return "Не удалось воспроизвести: $reason (${error.errorCodeName})"
+    }
+
+    fun reResolve(exhaustive: Boolean, why: String) {
+        message = why
+        ioScope.launch {
+            val adapter = searchRepo.adapterFor(video)
+            if (adapter == null) {
+                withContext(Dispatchers.Main) { message = "SNP источника не найден для повторного разрешения." }
+                return@launch
+            }
+            val fresh = playbackRepo.resolve(video.copy(sources = emptyList()), adapter, exhaustive)
+            withContext(Dispatchers.Main) {
+                if (fresh.success && fresh.session != null && fresh.session.video.sources.isNotEmpty()) {
+                    handoffPositionMs = player.currentPosition.coerceAtLeast(handoffPositionMs)
+                    activeSession = fresh.session
+                    selectedIndex = fresh.session.video.sources.indexOfFirst { it.isDefault }.takeIf { it >= 0 } ?: 0
+                    failedSourceUrls = emptySet()
+                    message = "Поток обновлён, продолжаю."
+                } else {
+                    message = "Не удалось найти другой поток: ${fresh.errorCode} ${fresh.errorMessage}".trim()
+                }
+            }
+        }
+    }
+
+    /** «Это превью / не то видео»: запоминаем правило в адаптере и без ошибок переключаемся на следующий поток. */
+    fun rejectCurrentStream() {
+        val badUrl = source.url
+        val pattern = ruleStore.addReject(activeSession.sourceKey, badUrl)
+        logStore.add(activeSession.sourceKey, video.title, badUrl, -1.0, "помечено как «не то видео»" + if (pattern != null) " → правило добавлено" else "")
+        runtimeDiagnostics.recordPlayback(activeSession.sourceKey, video.watchUrl, badUrl, "user_rejected", "USER_REJECTED_STREAM")
+        handoffPositionMs = player.currentPosition.coerceAtLeast(0L)
+        val failed = failedSourceUrls + badUrl
+        failedSourceUrls = failed
+        val next = video.sources.indices.firstOrNull { it != selectedIndex && video.sources[it].url !in failed }
+        if (next != null) {
+            message = "Поток помечен как не то видео, пробую другой…"
+            selectedIndex = next
+        } else {
+            reResolve(true, "Поток помечен как не то видео, ищу другой глубже…")
         }
     }
 
@@ -195,6 +367,24 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 handoffPositionMs = player.currentPosition.coerceAtLeast(0L)
+                logStore.add(activeSession.sourceKey, video.title, source.url, -1.0, "ошибка ${error.errorCodeName}")
+                val isNetwork = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                if (isNetwork && networkRetries < 3) {
+                    networkRetries++
+                    message = "Связь прервалась, повторяю ($networkRetries/3)…"
+                    val resumeAt = handoffPositionMs
+                    ioScope.launch {
+                        kotlinx.coroutines.delay(1_500L * networkRetries)
+                        withContext(Dispatchers.Main) {
+                            attemptStartMs = android.os.SystemClock.elapsedRealtime()
+                            player.seekTo(resumeAt)
+                            player.prepare()
+                            player.play()
+                        }
+                    }
+                    return
+                }
                 runtimeDiagnostics.recordPlayback(
                     activeSession.sourceKey,
                     video.watchUrl,
@@ -208,7 +398,7 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
                     index != selectedIndex && video.sources[index].url !in newlyFailed
                 }
                 if (next != null) {
-                    message = "Автовосстановление: текущий поток недоступен, переключаюсь на источник ${next + 1}/${video.sources.size}…"
+                    message = "Переключаюсь на другой поток (${next + 1}/${video.sources.size})…"
                     selectedIndex = next
                     return
                 }
@@ -233,19 +423,48 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
                                 failedSourceUrls = emptySet()
                                 message = "Потоки обновлены, воспроизведение восстановлено."
                             } else {
-                                message = "${fresh.errorCode.ifBlank { error.errorCodeName }}: ${fresh.errorMessage.ifBlank { error.message.orEmpty().ifBlank { "ошибка воспроизведения" } }}"
+                                message = humanError(error)
                             }
                         }
                     }
                     return
                 }
 
-                message = "${error.errorCodeName}: ${error.message.orEmpty().ifBlank { "ошибка воспроизведения" }}"
+                message = humanError(error)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
+                    networkRetries = 0
+                    if (message.startsWith("Связь прервалась") || message.startsWith("Переключаюсь")) message = ""
+                    liveDurationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: liveDurationMs
+                    // A valid HTTP stream may still be a five-second hover preview.
+                    // Prefer another candidate instead of declaring playback successful.
+                    if (EngineParsing.isPreviewDuration(video.duration, player.duration)) {
+                        runtimeDiagnostics.recordPlayback(
+                            activeSession.sourceKey, video.watchUrl, source.url,
+                            "media3_preview", "MEDIA3_PREVIEW_ONLY",
+                        )
+                        logStore.add(activeSession.sourceKey, video.title, source.url, -1.0, "превью ${formatClock(player.duration.coerceAtLeast(0L))} — отброшено")
+                        val rejected = failedSourceUrls + source.url
+                        failedSourceUrls = rejected
+                        val next = video.sources.indices.firstOrNull { index ->
+                            index != selectedIndex && video.sources[index].url !in rejected
+                        }
+                        if (next != null) {
+                            message = "Обнаружено короткое превью. Переключаюсь на основной поток…"
+                            selectedIndex = next
+                        } else {
+                            message = "Найдено только короткое превью. Полный видеопоток не подтверждён."
+                        }
+                        return
+                    }
                     runtimeDiagnostics.recordPlayback(activeSession.sourceKey, video.watchUrl, source.url, "media3_ready")
+                    logStore.add(
+                        activeSession.sourceKey, video.title, source.url,
+                        (android.os.SystemClock.elapsedRealtime() - attemptStartMs).coerceAtLeast(0L) / 1000.0,
+                        "играет, ${formatClock(player.duration.coerceAtLeast(0L))}, вердикт ${activeSession.streamVerdict.ifBlank { "?" }}",
+                    )
                 }
             }
         }
@@ -256,21 +475,44 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
             val dur = player.duration.takeIf { it > 0 && it != C.TIME_UNSET } ?: 0L
             player.release()
             if (appSettings.rememberPlaybackPosition) {
-                ioScope.launch { runCatching { userRepo.savePlaybackPosition(key, pos, dur) } }
+                ioScope.launch { runCatching { userRepo.savePlaybackPosition(key, pos, dur); userRepo.saveHistory(video, pos, dur) } }
             }
         }
     }
 
+    fun isAdaptiveSource(src: MediaSource) = src.protocol.equals("hls", true) ||
+        src.protocol.equals("dash", true) ||
+        src.url.contains(".m3u8", true) ||
+        src.url.contains(".mpd", true)
+
     fun requestDownload() {
-        val adaptive = source.protocol.equals("hls", true) ||
-            source.protocol.equals("dash", true) ||
-            source.url.contains(".m3u8", true) ||
-            source.url.contains(".mpd", true)
-        if (adaptive) {
-            showAdaptiveDownloadDialog = true
-        } else {
+        if (source.parts.size > 1) {
             pendingDownload = source
-            createDocument.launch(safeFileName(video.title, source.url))
+            pendingSelection = null
+            pendingAsFile = false
+            message = "Скачаю фильм целиком: ${source.parts.size} части по очереди, потом склею в один файл."
+            createDocument.launch(safeFileName(video.title, source.parts.first()))
+            return
+        }
+        // A full-length MP4 next to the HLS stream downloads directly (one request, resumable).
+        val direct = if (isAdaptiveSource(source)) {
+            video.sources.firstOrNull { !isAdaptiveSource(it) && (Regex("(\\d{3,4})p").find(it.label)?.groupValues?.get(1)?.toIntOrNull() ?: 720) >= 480 }
+        } else null
+        when {
+            direct != null -> {
+                pendingDownload = direct
+                pendingSelection = null
+                pendingAsFile = false
+                message = "Скачиваю напрямую: ${direct.label.ifBlank { "MP4" }}"
+                createDocument.launch(safeFileName(video.title, direct.url))
+            }
+            isAdaptiveSource(source) -> showAdaptiveDownloadDialog = true
+            else -> {
+                pendingDownload = source
+                pendingSelection = null
+                pendingAsFile = false
+                createDocument.launch(safeFileName(video.title, source.url))
+            }
         }
     }
 
@@ -306,6 +548,48 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
         }
     }
 
+    if (showStreamReport) {
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        val reportText = buildString {
+            appendLine("Источник: ${video.sourceName} (${activeSession.sourceKey})")
+            appendLine("Видео: ${video.title}")
+            appendLine("Страница: ${video.watchUrl}")
+            appendLine("Поток: ${source.url}")
+            appendLine("Вердикт: ${activeSession.streamVerdict.ifBlank { "не определён" }}")
+            if (activeSession.expectedSeconds > 0) appendLine("Ожидалось: ${formatClock(activeSession.expectedSeconds * 1000L)}")
+            appendLine("Реально: ${formatClock(liveDurationMs)}")
+            if (activeSession.streamNote.isNotBlank()) appendLine("Проверка: ${activeSession.streamNote}")
+            if (activeSession.streamDetails.isNotBlank()) { appendLine(); appendLine(activeSession.streamDetails) }
+            val rules = ruleStore.rules(activeSession.sourceKey)
+            if (rules.isNotEmpty()) { appendLine(); appendLine("Правила «не то видео»:"); rules.forEach { appendLine("  $it") } }
+            val log = logStore.dump(activeSession.sourceKey)
+            if (log.isNotBlank()) { appendLine(); appendLine("Журнал:"); appendLine(log) }
+        }
+        AlertDialog(
+            onDismissRequest = { showStreamReport = false },
+            title = { Text("Какой поток играет") },
+            text = {
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(
+                        reportText,
+                        modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStreamReport = false; rejectCurrentStream() }) { Text("Это превью / не то видео") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(reportText)) }) { Text("Копировать") }
+                    TextButton(onClick = { showStreamReport = false }) { Text("Закрыть") }
+                }
+            },
+        )
+    }
+
     if (showAdaptiveDownloadDialog) {
         AdaptiveDownloadDialog(
             video = video,
@@ -313,8 +597,16 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
             initialAudio = selectedAudio,
             initialText = selectedText,
             onDismiss = { showAdaptiveDownloadDialog = false },
-            onConfirm = { selection ->
+            canSaveAsFile = source.protocol.equals("hls", true) || source.url.contains(".m3u8", true),
+            onConfirm = { selection, asFile ->
                 showAdaptiveDownloadDialog = false
+                if (asFile) {
+                    pendingDownload = source
+                    pendingSelection = selection
+                    pendingAsFile = true
+                    createDocument.launch(safeFileName(video.title, "video.mp4"))
+                    return@AdaptiveDownloadDialog
+                }
                 ioScope.launch {
                     downloadRepo.enqueue(
                         video.title,
@@ -323,12 +615,42 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
                         activeSession.sourceKey,
                         thumbnailUrl = video.thumbnailUrl,
                         adaptiveSelection = selection,
+                        referer = activeSession.referer,
                     )
                     withContext(Dispatchers.Main) {
                         message = "Офлайн: ${selection.summary()}"
                     }
                 }
             },
+        )
+    }
+
+    fun searchByFrame() {
+        uiScope.launch {
+            val bmp = FrameGrabber.grab()
+            if (bmp == null) { message = "Не удалось снять кадр"; return@launch }
+            val jpg = withContext(Dispatchers.Default) { FrameGrabber.toJpeg(bmp) }
+            player.pause()
+            frameBitmap = bmp
+            frameJpeg = jpg
+        }
+    }
+
+    frameJpeg?.let { jpg ->
+        FrameSearchDialog(
+            jpeg = jpg,
+            onSaveToGallery = {
+                val bmp = frameBitmap
+                if (bmp != null) uiScope.launch {
+                    val uri = withContext(Dispatchers.IO) { FrameGrabber.saveToGallery(context, bmp, video.title) }
+                    message = if (uri != null) "Кадр сохранён в Галерею" else "Не удалось сохранить кадр"
+                }
+            },
+            onOpenStudio = { origin ->
+                StudioRequest.pending = StudioRequest.Pending(origin, "", autoStart = false)
+                frameJpeg = null; frameBitmap = null
+            },
+            onDismiss = { frameJpeg = null; frameBitmap = null },
         )
     }
 
@@ -380,9 +702,12 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
                 }
                 player.trackSelectionParameters = builder.build()
             },
+            onOpenEqualizer = { showPlaybackSettings = false; showEqualizer = true },
+            onFrameSearch = { showPlaybackSettings = false; searchByFrame() },
             onDismiss = { showPlaybackSettings = false },
         )
     }
+    if (showEqualizer) EqualizerSheet(onDismiss = { showEqualizer = false })
 
     val backFromPlayer = {
         if (fullscreen) fullscreen = false else onBack()
@@ -395,6 +720,7 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
             onBack = backFromPlayer,
             onToggleFullscreen = { fullscreen = false },
             onOpenSettings = { showPlaybackSettings = true },
+            onFrameSearch = { searchByFrame() },
             activity = activity,
             modifier = Modifier.fillMaxSize(),
         )
@@ -408,6 +734,7 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
             onBack = backFromPlayer,
             onToggleFullscreen = { fullscreen = true },
             onOpenSettings = { showPlaybackSettings = true },
+            onFrameSearch = { searchByFrame() },
             activity = activity,
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
         )
@@ -438,20 +765,23 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
             }
 
             item {
+                StreamBadge(
+                    verdict = activeSession.streamVerdict,
+                    durationMs = liveDurationMs,
+                    format = formatLabel(source),
+                    size = Regex("""\d[\d.,]*\s?[КкМмГгKkMmGg][БбBb]""").find(activeSession.streamNote)?.value.orEmpty(),
+                    onClick = { showStreamReport = true },
+                    onReject = { rejectCurrentStream() },
+                )
+            }
+
+            item {
                 ElevatedCard(Modifier.fillMaxWidth()) {
                     Row(
                         Modifier.fillMaxWidth().padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Surface(
-                            modifier = Modifier.size(42.dp),
-                            shape = MaterialTheme.shapes.extraLarge,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                        ) {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Outlined.PlayArrow, null, tint = MaterialTheme.colorScheme.primary)
-                            }
-                        }
+                        pro.noodle.mobile.ui.SourceIcon(video.sourceBaseUrl.ifBlank { "https://" + activeSession.sourceKey }, video.sourceName.ifBlank { activeSession.sourceKey }, 44.dp)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(video.sourceName.ifBlank { activeSession.sourceKey }, fontWeight = FontWeight.SemiBold)
@@ -489,7 +819,6 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
                     }
                     PlayerActionButton(Icons.Outlined.Download, "Скачать") { requestDownload() }
                     PlayerActionButton(Icons.Outlined.Share, "Поделиться") { shareVideo() }
-                    PlayerActionButton(Icons.Outlined.MoreHoriz, "Ещё") { showPlaybackSettings = true }
                 }
             }
 
@@ -517,6 +846,55 @@ fun PlayerScreen(session: PlaybackSession, streamingClient: OkHttpClient, onBack
                     },
                     onOpen = ::openRelated,
                 )
+            }
+        }
+    }
+}
+
+private fun formatLabel(src: MediaSource): String = when {
+    src.protocol.equals("hls", true) || src.url.contains(".m3u8", true) -> "HLS"
+    src.protocol.equals("dash", true) || src.url.contains(".mpd", true) -> "DASH"
+    src.url.contains(".webm", true) || src.mimeType.contains("webm", true) -> "WEBM"
+    else -> "MP4"
+}
+
+@Composable
+private fun StreamBadge(
+    verdict: String,
+    durationMs: Long,
+    format: String,
+    size: String,
+    onClick: () -> Unit,
+    onReject: () -> Unit,
+) {
+    val (label, container, content) = when (verdict.lowercase()) {
+        "full" -> Triple("Полное", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
+        "preview" -> Triple("Превью", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+        else -> Triple("Не проверено", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Surface(onClick = onClick, shape = MaterialTheme.shapes.large, color = container, contentColor = content, modifier = Modifier.weight(1f, fill = false)) {
+            Text(
+                listOfNotNull(label, durationMs.takeIf { it > 0L }?.let(::formatClock), format, size.takeIf { it.isNotBlank() }).joinToString(" · "),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        var open by remember { mutableStateOf(false) }
+        androidx.compose.animation.AnimatedVisibility(open) {
+            TextButton(onClick = { open = false; onReject() }) { Text("Это превью / не то") }
+        }
+        Surface(
+            onClick = { open = !open },
+            shape = androidx.compose.foundation.shape.CircleShape,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(34.dp),
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(if (open) Icons.Outlined.Close else Icons.Outlined.MoreHoriz, "Ещё", Modifier.size(18.dp))
             }
         }
     }
@@ -591,6 +969,8 @@ private fun PlayerSettingsSheet(
     onVariant: (Int) -> Unit,
     onAudio: (Int) -> Unit,
     onText: (Int) -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onFrameSearch: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -636,12 +1016,23 @@ private fun PlayerSettingsSheet(
                 }
             }
 
+            androidx.compose.material3.OutlinedButton(onClick = onOpenEqualizer, modifier = Modifier.fillMaxWidth()) {
+                Text("Эквалайзер и звук")
+            }
+            androidx.compose.material3.OutlinedButton(onClick = onFrameSearch, modifier = Modifier.fillMaxWidth()) {
+                Text("Найти по кадру (Яндекс, Bing, Google)")
+            }
             Text("Скорость", fontWeight = FontWeight.SemiBold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0.5f, 1f, 1.5f, 2f).forEach { speed ->
-                    AssistChip(
-                        onClick = { player.setPlaybackSpeed(speed) },
-                        label = { Text(if (speed == 1f) "1×" else "${speed}×") },
+            var currentSpeed by remember { mutableFloatStateOf(player.playbackParameters.speed) }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f).forEach { speed ->
+                    FilterChip(
+                        selected = kotlin.math.abs(currentSpeed - speed) < 0.01f,
+                        onClick = { player.setPlaybackSpeed(speed); currentSpeed = speed },
+                        label = { Text(if (speed == 1f) "1×" else "${speed.toString().trimEnd('0').trimEnd('.')}×") },
                     )
                 }
             }
@@ -677,8 +1068,10 @@ private fun AdaptiveDownloadDialog(
     initialAudio: Int,
     initialText: Int,
     onDismiss: () -> Unit,
-    onConfirm: (AdaptiveDownloadSelection) -> Unit,
+    canSaveAsFile: Boolean,
+    onConfirm: (AdaptiveDownloadSelection, Boolean) -> Unit,
 ) {
+    var asFile by remember { mutableIntStateOf(if (canSaveAsFile) 0 else 1) }
     var variant by remember { mutableIntStateOf(initialVariant) }
     var audio by remember { mutableIntStateOf(initialAudio) }
     var text by remember { mutableIntStateOf(initialText) }
@@ -687,10 +1080,14 @@ private fun AdaptiveDownloadDialog(
     val textNames = listOf("Без субтитров", "Auto") + video.textTracks.map { it.label.ifBlank { it.language.ifBlank { "Track" } } }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Скачать для офлайн") },
+        title = { Text("Скачать видео") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Media3 скачает только выбранные adaptive-дорожки.", style = MaterialTheme.typography.bodySmall)
+                if (canSaveAsFile) {
+                    ChoiceRow("Куда", listOf("Файл MP4 в памяти телефона", "Офлайн внутри приложения"), asFile) { asFile = it }
+                } else {
+                    Text("Media3 скачает только выбранные adaptive-дорожки.", style = MaterialTheme.typography.bodySmall)
+                }
                 ChoiceRow("Качество", qualityNames, variant + 1) { variant = it - 1 }
                 if (video.audioTracks.isNotEmpty()) ChoiceRow("Аудио", audioNames, audio + 1) { audio = it - 1 }
                 if (video.textTracks.isNotEmpty()) ChoiceRow("Субтитры", textNames, text + 1) { text = it - 1 }
@@ -710,10 +1107,17 @@ private fun AdaptiveDownloadDialog(
                         audioLanguage = a?.language.orEmpty(),
                         textLanguage = t?.language.orEmpty(),
                         includeSubtitles = textOption >= 1,
-                    )
+                    ),
+                    canSaveAsFile && asFile == 0,
                 )
             }) { Text("Скачать") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
     )
+}
+
+private fun formatClock(ms: Long): String {
+    val total = ms / 1000
+    val h = total / 3600; val m = (total % 3600) / 60; val sec = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
 }

@@ -41,6 +41,88 @@ object EngineParsing {
         }
     }
 
+    private val previewClip = Regex("(?:/videopreview/|/previews?/|[_./-](?:preview|trailer|teaser|sprite|thumbs?)(?:\\d*s|_\\d+)?[_./-][^/]*\\.(?:webm|mp4)|preview\\d*s?\\.(?:webm|mp4))", RegexOption.IGNORE_CASE)
+
+    /** Hover/preview clips (a few seconds long) are not the video itself. */
+    fun isPreviewClip(url: String): Boolean = previewClip.containsMatchIn(url.substringBefore('?'))
+
+
+    /** Detect hover preview URLs by their owning markup, not by broad text proximity. */
+    fun isPreviewMarkup(html: String, urlRange: IntRange): Boolean {
+        val offset = urlRange.first
+        if (offset !in html.indices) return false
+        val prefix = html.substring((offset - 110).coerceAtLeast(0), offset)
+        val previewField = Regex(
+            """(?:data-(?:video-)?(?:preview|trailer|teaser|hover)|(?:preview|trailer|teaser)(?:_?url|_?src)?)\s*[:=]\s*["']?\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        if (previewField.containsMatchIn(prefix)) return true
+
+        val open = html.lastIndexOf('<', offset)
+        val end = if (open >= 0) html.indexOf('>', open) else -1
+        if (open >= 0 && end >= offset && offset - open < 900) {
+            val tag = html.substring(open, end + 1)
+            val mediaTag = Regex("""^<(?:video|source|div|a)\b""", RegexOption.IGNORE_CASE)
+            if (mediaTag.containsMatchIn(tag)) {
+                val previewMarker = Regex("""(?:preview|trailer|teaser|hover|thumb)""", RegexOption.IGNORE_CASE)
+                if (previewMarker.containsMatchIn(tag) &&
+                    (tag.contains("data-", true) || tag.startsWith("<video", true) || tag.startsWith("<source", true))
+                ) return true
+                if (tag.startsWith("<video", true) && hasBooleanAttr(tag, "muted") && hasBooleanAttr(tag, "loop")) return true
+            }
+        }
+        val videoOpen = html.lastIndexOf("<video", offset, ignoreCase = true)
+        val videoClose = html.lastIndexOf("</video", offset, ignoreCase = true)
+        if (videoOpen > videoClose && offset - videoOpen < 1600) {
+            val tagEnd = html.indexOf('>', videoOpen)
+            if (tagEnd in videoOpen until offset) {
+                val tag = html.substring(videoOpen, tagEnd + 1)
+                if (hasBooleanAttr(tag, "muted") && hasBooleanAttr(tag, "loop")) return true
+            }
+        }
+        return false
+    }
+
+    /** A five-second stream is a teaser if the search card advertises a full-length video. */
+    fun isPreviewDuration(expectedDuration: String, actualMs: Long): Boolean =
+        isPreviewDurationSec(pro.noodle.mobile.core.resolver.DurationText.seconds(expectedDuration), actualMs)
+
+    /**
+     * True when the opened stream is a hover/teaser clip rather than the video itself.
+     * Card says ≥30 s → <9 s, or <40 % of a ≥1 min card. Card says nothing ("HD", blank) → <15 s.
+     * Card itself says <30 s → never (the video really is short).
+     */
+    fun isPreviewDurationSec(expectedSec: Int, actualMs: Long): Boolean {
+        if (actualMs <= 0L) return false
+        val a = actualMs / 1000.0
+        return when {
+            expectedSec in 1..29 -> false
+            expectedSec >= 30 -> a < 9.0 || (expectedSec >= 60 && a < expectedSec * 0.4)
+            else -> a < 15.0
+        }
+    }
+
+    /** `<base href>` страницы (если есть): относительные ссылки браузер разрешает от него, а не от адреса страницы. */
+    fun baseHref(html: String, pageUrl: String): String {
+        val head = if (html.length > 30_000) html.substring(0, 30_000) else html
+        val raw = Regex("<base\\b[^>]*?\\bhref\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(head)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (raw.isBlank()) return pageUrl
+        val resolved = absolute(raw, pageUrl)
+        return if (resolved.startsWith("http", true)) resolved else pageUrl
+    }
+
+    /** Слаг как у «живого» поиска многих сайтов: нижний регистр, пробелы → «-», спецсимволы убраны, затем URL-кодирование. */
+    fun querySlug(value: String): String {
+        val s = value.lowercase().trim().replace(Regex("\\s+"), "-").replace(Regex("[&/\\\\#,+()$~%.'\":*!^?<>{}\\[\\]]"), "").trim('-')
+        return URLEncoder.encode(s, StandardCharsets.UTF_8.name()).replace("+", "%20")
+    }
+
+    /** Подставляет {query}, {query_plus}, {query_slug} в шаблон адреса поиска. */
+    fun fillQuery(template: String, query: String): String = template
+        .replace("{query_slug}", querySlug(query), true)
+        .replace("{query_plus}", encodedQuery(query).replace("%20", "+"), true)
+        .replace("{query}", encodedQuery(query), true)
+
     fun encodedQuery(value: String): String = URLEncoder.encode(value.trim(), StandardCharsets.UTF_8.name()).replace("+", "%20")
     fun urlDecode(value: String): String = try { URLDecoder.decode(value, StandardCharsets.UTF_8.name()) } catch (_: Exception) { value }
 

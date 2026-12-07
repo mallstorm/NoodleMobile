@@ -4,10 +4,10 @@
 
 ## Текущий baseline
 
-- Версия: `0.10.0-alpha10`
-- versionCode: `100010`
+- Версия: `0.34.1`
+- versionCode: `340100`
 - applicationId: `pro.noodle.mobile`
-- Текущая линия: **MultiSource Hotfix 2**
+- Текущая линия: **SNP Studio**
 - minSdk: `28`
 - compileSdk / targetSdk: `37`
 - Android Platform: `37.0`
@@ -58,7 +58,11 @@ gradle.properties            Gradle configuration
 - Marketplace, Trusted Keys и Adapter Studio;
 - manifest/integrity verification и защита ZIP-import от traversal/duplicate paths.
 
-## MultiSource Hotfix 2
+## SNP Studio 0.34.1
+
+Базовый код соответствует тегу v0.34.1-snpstudio-r110, включая исправленное зеркальное отображение видео. Cinema Edition остаётся отдельной веткой.
+
+### Унаследованные изменения MultiSource Hotfix 2
 
 В текущие исходники уже интегрированы:
 
@@ -79,6 +83,12 @@ gradle.properties            Gradle configuration
 GitHub Actions собирает проект непосредственно из файлов `main`: unit tests → lint → debug APK → APK certification → androidTest APK → androidTest certification. При наличии устройства/emulator также запускаются instrumentation tests.
 
 Последний baseline перед развёртыванием дерева был успешно сертифицирован как `NoodleMobile-0.10.0-alpha10-MultiSourceHotfix2-API37`. После миграции тот же build contract применяется напрямую к исходникам в корне репозитория.
+
+### Подпись ARM64 APK
+
+Проверки PR работают без release-ключа. После push в main или ручного CI на main релизный APK собирается, подписывается и проверяется, затем помещается в артефакты Actions. GitHub Release не публикуется автоматически.
+
+Основные Actions Secrets: `NOODLE_KEYSTORE_BASE64` (base64 двоичного keystore без префикса), `NOODLE_KEYSTORE_PASSWORD`, а при необходимости `NOODLE_KEY_ALIAS` и `NOODLE_KEY_PASSWORD`. Если последний не задан, используется пароль хранилища. Поддерживаемые имена для существующих Secrets перечислены в Android CI. Старый публичный сертификат запрещён, а отсутствие Secrets останавливает этап подписи. Закрытые ключи и пароли не хранятся в Git.
 
 ## Безопасность
 

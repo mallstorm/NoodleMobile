@@ -1,5 +1,7 @@
 package pro.noodle.mobile.core.source
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import android.content.Context
 import kotlinx.coroutines.flow.first
 import pro.noodle.mobile.core.settings.SourceOverridesRepository
@@ -34,6 +36,9 @@ data class SourceCenterItem(
     val semanticSearchCount:Int = 0,
     val semanticPlaybackCount:Int = 0,
     val semanticElapsedMs:Long = 0L,
+    val semanticMessage:String = "",
+    val semanticErrorCode:String = "",
+    val healthQuery:String = "video",
 )
 
 
@@ -48,6 +53,7 @@ data class SourceDetails(
     val reliabilityStatus:String = "unknown", val reliabilityScore:Int = 0,
     val semanticSearchCount:Int = 0, val semanticPlaybackCount:Int = 0, val semanticElapsedMs:Long = 0L,
     val semanticMessage:String = "", val semanticErrorCode:String = "", val runtimeDiagnostics:String = "",
+    val semanticReport:String = "", val semanticStatus:String = "", val playbackLog:String = "", val userRules:String = "",
 )
 
 data class SourceActionResult(val success:Boolean,val status:String="",val message:String="",val errorCode:String="")
@@ -78,7 +84,10 @@ class SourceCenterService(context:Context){
             r.bundled,r.packageInfo.trustStatus.wireName,d.healthQuery,d.healthMinResults,d.healthRequirePlayback,d.healthAutoRepair,
             d.repairEnabled,d.repairMode,d.repairStrategies,d.repairFailureThreshold,d.repairCooldownMinutes,d.repairAutoQuarantine,
             d.updateFeedUrl,recovery.enumerate(d.id),quality.status,quality.score,quality.searchCount,quality.playbackCount,
-            quality.elapsedMs,semanticStore.get(d.id,"message"),semanticStore.get(d.id,"error_code"),runtimeDiagnostics.summary(d.id)
+            quality.elapsedMs,semanticStore.get(d.id,"message"),semanticStore.get(d.id,"error_code"),runtimeDiagnostics.summary(d.id),
+            semanticReport=semanticStore.get(d.id,"report"),semanticStatus=semanticStore.get(d.id,"status"),
+            playbackLog=pro.noodle.mobile.core.player.PlaybackLogStore(app).dump(d.id),
+            userRules=pro.noodle.mobile.core.player.StreamRuleStore(app).rules(d.id).joinToString("\n")
         )
     }
 
@@ -106,7 +115,8 @@ class SourceCenterService(context:Context){
                 if(r.packageInfo.valid)"" else r.packageInfo.errorCode,recovery.enumerate(d.id).size,
                 updateManager.pendingFile(d.id).isFile,healthStore.get(d.id,"status"),semanticDisplay,
                 updateStore.get(d.id,"state"),updateStore.get(d.id,"latest_version"),fingerprintStore.get(d.id,"status"),
-                breakageStore.get(d.id,"status"),quality.status,quality.score,quality.searchCount,quality.playbackCount,quality.elapsedMs
+                breakageStore.get(d.id,"status"),quality.status,quality.score,quality.searchCount,quality.playbackCount,quality.elapsedMs,
+                semanticMessage=semanticStore.get(d.id,"message"),semanticErrorCode=semanticStore.get(d.id,"error_code"),healthQuery=d.healthQuery
             )
         }
     }
@@ -168,6 +178,28 @@ class SourceCenterService(context:Context){
     suspend fun importZip(zip:File):SourceActionResult{val r=repo.importCustomZip(zip);if(!r.success)return fail(r.errorCode,r.message);if(r.adapterId.isNotBlank()) overrides.setEnabled(r.adapterId,false);return ok("installed",r.message+" Источник оставлен выключенным до ручной проверки.")}
     suspend fun removeCustom(id:String):SourceActionResult{val r=repo.find(id)?:return fail("SNP_NOT_FOUND","SNP не найден.");if(r.bundled)return fail("SNP_REMOVE_BUNDLED","Штатный SNP нельзя удалить.");val success=repo.removeCustom(id);if(success){overrides.clear(id);return ok("removed","Пользовательский SNP удалён.")};return fail("SNP_REMOVE_FAILED","Не удалось удалить SNP.")}
     suspend fun semantic(id:String):SourceActionResult{val r=probe.semantic(id);return SourceActionResult(r.status==SemanticStatus.HEALTHY,r.status.wireName,r.message,r.errorCode)}
+    /** Тихая проверка доступности сайтов без статуса или со старым (>6 ч) — чтобы метка «Сайт» не оставалась пустой. */
+    suspend fun autoHealth():Boolean{
+        val now=System.currentTimeMillis()
+        val ids=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){repo.listAll().map{it.definition.id}}.filter{id->healthStore.get(id,"status").isBlank()||now-healthStore.getLong(id,"updated_at")>6L*3600_000}
+        if(ids.isEmpty())return false
+        val gate=kotlinx.coroutines.sync.Semaphore(3)
+        kotlinx.coroutines.coroutineScope{
+            val jobs=ArrayList<kotlinx.coroutines.Deferred<Unit>>()
+            for(id in ids){
+                jobs.add(async(kotlinx.coroutines.Dispatchers.IO){
+                    gate.acquire()
+                    try{
+                        kotlinx.coroutines.withTimeoutOrNull(20_000L){ health.checkOne(id) }
+                    }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){}
+                    finally{gate.release()}
+                    Unit
+                })
+            }
+            jobs.awaitAll()
+        }
+        return true
+    }
     suspend fun health(id:String):SourceActionResult{val r=health.checkOne(id);return SourceActionResult(r.status=="healthy",r.status,r.message,r.errorCode)}
     suspend fun fingerprint(id:String):SourceActionResult{val r=fingerprint.checkOne(id);return SourceActionResult(r.status in setOf(FingerprintStatus.BASELINE_CREATED,FingerprintStatus.UNCHANGED,FingerprintStatus.MINOR_CHANGE),r.status.wireName,r.message,r.errorCode)}
     suspend fun breakage(id:String):SourceActionResult{val r=breakage.checkOne(id);return SourceActionResult(r.status in setOf(BreakageStatus.HEALTHY,BreakageStatus.REPAIR_SUCCEEDED),r.status.wireName,r.message,r.errorCode)}

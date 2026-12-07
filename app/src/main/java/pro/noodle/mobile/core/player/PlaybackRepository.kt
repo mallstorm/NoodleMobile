@@ -11,7 +11,13 @@ import pro.noodle.mobile.core.model.VideoItem
 import pro.noodle.mobile.core.network.NetworkPolicy
 import pro.noodle.mobile.core.network.SecureHttpClient
 import pro.noodle.mobile.core.resolver.ResolverFetcher
+import pro.noodle.mobile.core.resolver.DeepMediaMiner
+import pro.noodle.mobile.core.resolver.DurationText
 import pro.noodle.mobile.core.resolver.ResolverPipeline
+import pro.noodle.mobile.core.resolver.StreamHints
+import pro.noodle.mobile.core.resolver.StreamSelection
+import pro.noodle.mobile.core.resolver.StreamSelector
+import pro.noodle.mobile.core.resolver.StreamVerdict
 import pro.noodle.mobile.core.security.UrlPolicy
 import pro.noodle.mobile.core.source.SourceRuntimeDiagnosticsStore
 import pro.noodle.mobile.core.web.SandboxedWebExtractor
@@ -21,6 +27,14 @@ data class PlaybackSession(
     val video: VideoItem,
     val networkPolicy: NetworkPolicy,
     val sourceKey: String,
+    /** Page that embeds the player: CDNs with hot-link protection require it on every media request. */
+    val referer: String = "",
+    /** How the chosen stream was judged: verdict + probe facts, e.g. "full • mp4 12:31 148 МБ". */
+    val streamNote: String = "",
+    val streamVerdict: String = "",
+    val expectedSeconds: Int = 0,
+    /** Verification evidence: every extraction variant and what each candidate measured as. */
+    val streamDetails: String = "",
 )
 
 data class PlaybackLoadResult(
@@ -31,10 +45,22 @@ data class PlaybackLoadResult(
 )
 
 class PlaybackRepository(context: Context, private val http: SecureHttpClient = SecureHttpClient()) {
+    private val ruleStore = StreamRuleStore(context.applicationContext)
     private val webExtractor = SandboxedWebExtractor(context.applicationContext)
     private val diagnostics = SourceRuntimeDiagnosticsStore(context.applicationContext)
 
-    suspend fun resolve(video: VideoItem, adapter: AdapterDefinition): PlaybackLoadResult = withContext(Dispatchers.IO) {
+    private val mirrors = pro.noodle.mobile.core.source.MirrorStore(context.applicationContext)
+
+    suspend fun resolve(original: VideoItem, adapter: AdapterDefinition, exhaustive: Boolean = false): PlaybackLoadResult {
+        BackgroundGate.enter()
+        try { return resolveCore(original, adapter, exhaustive) } finally { BackgroundGate.leave() }
+    }
+
+    private suspend fun resolveCore(original: VideoItem, adapter: AdapterDefinition, exhaustive: Boolean): PlaybackLoadResult = withContext(Dispatchers.IO) {
+        // Ссылки из избранного/истории со старым доменом переписываем на актуальное зеркало.
+        val video0 = mirrors.rewriteUrl(adapter.id, original.watchUrl).let { if (it == original.watchUrl) original else original.copy(watchUrl = it, playerPageUrl = mirrors.rewriteUrl(adapter.id, original.playerPageUrl)) }
+        // Порталы (VK/OK/Rutube): вместо страницы-SPA стартуем со встраиваемого плеера.
+        val video = if (adapter.id.startsWith("portal-")) video0.copy(watchUrl = pro.noodle.mobile.core.portal.PortalHosts.playbackEntry(video0.watchUrl)) else video0
         if (!isStaticEntryAllowed(video.watchUrl, adapter)) {
             diagnostics.recordPlayback(adapter.id, video.watchUrl, "", "entry_blocked", "PLAYBACK_ENTRY_BLOCKED")
             return@withContext PlaybackLoadResult(
@@ -48,10 +74,17 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         // wildcard hosts and never allow HTTP/private addresses. This handles rotating CDN/iframe
         // domains without turning the SNP policy into an unrestricted network client.
         val discoveredHosts = linkedSetOf<String>()
-        val page = fetchWithSafeDiscoveredRedirects(video.watchUrl, adapter, discoveredHosts)
+        val page = (if (adapter.id == "portal-rutube") pro.noodle.mobile.core.portal.PortalHosts.rutubePage(http, video.watchUrl).takeIf { it.success || it.errorCode == "RUTUBE_UNAVAILABLE" } else null)
+            ?: fetchWithSafeDiscoveredRedirects(video.watchUrl, adapter, discoveredHosts)
         var initialText = page.text
         var initialUrl = page.finalUrl.ifBlank { video.watchUrl }
         var usedWeb = false
+        var webHtml = ""
+        fun rememberHosts(urls: List<String>) {
+            urls.forEach { u ->
+                if (u.startsWith("https://", true)) runCatching { android.net.Uri.parse(u).host?.lowercase()?.trimEnd('.') }.getOrNull()?.takeIf { it.isNotBlank() }?.let { discoveredHosts += it }
+            }
+        }
 
         if (!page.success) {
             if (!adapter.allowJavaScript) {
@@ -71,10 +104,15 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
             initialText = extracted.html
             initialUrl = extracted.finalUrl.ifBlank { video.watchUrl }
             usedWeb = true
+            webHtml = extracted.html
+            rememberHosts(extracted.capturedMedia)
         }
 
+        val fetchedPages = mutableListOf<Pair<String, String>>()
         val fetcher = ResolverFetcher { url ->
-            fetchResolverText(url, adapter, discoveredHosts)
+            fetchResolverText(url, adapter, discoveredHosts)?.also { body ->
+                synchronized(fetchedPages) { if (fetchedPages.size < 4 && !url.contains(".m3u8", true) && !url.contains(".mpd", true)) fetchedPages += url to body }
+            }
         }
         var resolved = ResolverPipeline.resolve(initialText, initialUrl, adapter.engine, adapter.viewStrategies, fetcher)
         var safeSources = resolved.sources.filter { admitMediaSource(it, adapter, discoveredHosts) }
@@ -87,6 +125,8 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
                 additionalAllowedHosts = discoveredHosts,
             )
             if (extracted.success) {
+                webHtml = extracted.html
+                rememberHosts(extracted.capturedMedia)
                 val jsResolved = ResolverPipeline.resolve(
                     extracted.html,
                     extracted.finalUrl.ifBlank { initialUrl },
@@ -99,9 +139,19 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
             }
         }
 
+        if (safeSources.isEmpty()) {
+            // Standard engines found nothing: dig through JSON blobs, escaped strings and atob() payloads.
+            val mined = DeepMediaMiner.mine(if (webHtml.isBlank() || webHtml == initialText) initialText else initialText + "\n" + webHtml, initialUrl, adapter.streamExtract).filter { admitMediaSource(it, adapter, discoveredHosts) }
+            if (mined.isNotEmpty()) {
+                resolved = resolved.copy(success = true, sources = mined, errorCode = "", errorMessage = "")
+                safeSources = mined
+            }
+        }
+
         if (!resolved.success && safeSources.isEmpty()) {
             val code = resolved.errorCode.ifBlank { "PLAYBACK_RESOLVE_FAILED" }
             diagnostics.recordPlayback(adapter.id, video.watchUrl, "", "resolve_failed", code)
+            if (pro.noodle.mobile.core.search.ServiceCardFilter.isNoMediaCode(code)) pro.noodle.mobile.core.search.ServiceCardFilter.markDead(video.watchUrl)
             return@withContext PlaybackLoadResult(
                 false,
                 errorCode = code,
@@ -122,17 +172,43 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
             )
         }
 
+        // Rank candidates by what they really are: a measured 40-minute stream beats a 5-second
+        // preview, whatever order the page listed them in. Per-site rules learned by Studio apply.
+        val expectedSec = DurationText.seconds(video.duration).takeIf { it > 0 } ?: DurationText.fromPage(initialText)
+        val userReject = ruleStore.rejectFor(adapter.id)
+        val rejectRule = listOf(adapter.streamReject, userReject).filter { it.isNotBlank() }.joinToString("|")
+        val hints = StreamHints(adapter.streamPrefer, rejectRule, adapter.streamMinSeconds, adapter.streamExtract)
+        val pageBodies = buildList { add(initialUrl to initialText); synchronized(fetchedPages) { addAll(fetchedPages) } }
+        var referer = resolved.playerPageUrl.ifBlank { initialUrl }
+        var selection = selectStreams(safeSources, adapter, referer, expectedSec, hints, pageBodies, exhaustive)
+        if (selection.ranked.isNotEmpty() && selection.ranked.all { it.facts != null && !it.facts.ok && it.facts.status in setOf(401, 403) }) {
+            val alt = adapter.baseUrl.trimEnd('/') + "/"
+            if (!alt.equals(referer, true)) {
+                val retry = selectStreams(safeSources, adapter, alt, expectedSec, hints, pageBodies, exhaustive)
+                if (retry.ranked.any { it.facts?.ok == true }) { selection = retry; referer = alt }
+            }
+        }
+        val rawCandidates = safeSources
+        // Mined/extra candidates may live on CDN hosts that were not seen yet: admit them under the same rules.
+        safeSources = selection.sources.filter { admitMediaSource(it, adapter, discoveredHosts) }
+        // Фильм, нарезанный на части, склеиваем в один источник с общей длительностью (части одного качества).
+        run {
+            val facts = (selection.allRanked + selection.ranked).mapNotNull { r -> r.facts?.let { r.source.url to it } }.toMap()
+            val joined = MultiPartJoiner.join((rawCandidates + safeSources).distinctBy { it.url }, facts)
+                .filter { j -> j.parts.all { u -> admitMediaSource(MediaSource(url = u, mimeType = "video/mp4"), adapter, discoveredHosts) } }
+            if (joined.isNotEmpty()) {
+                val top = safeSources.firstOrNull()?.url
+                val preferred = joined.firstOrNull { top != null && top in it.parts }
+                    ?: joined.filter { it.height in 1..1080 }.maxByOrNull { it.height } ?: joined.first()
+                val ordered = listOf(preferred.copy(isDefault = true)) + joined.filter { it !== preferred }
+                safeSources = ordered + safeSources.map { it.copy(isDefault = false) }
+            }
+        }
+        if (safeSources.isEmpty()) {
+            diagnostics.recordPlayback(adapter.id, video.watchUrl, "", "blocked_sources", "PLAYBACK_NO_ALLOWED_SOURCE")
+            return@withContext PlaybackLoadResult(false, errorCode = "PLAYBACK_NO_ALLOWED_SOURCE", errorMessage = "Resolver нашёл media URL, но поток не прошёл HTTPS/public-host policy.")
+        }
         val sessionPolicy = policyFor(adapter, discoveredHosts)
-        // Before handing a list to PlayerScreen, cheaply touch the first bytes/manifest of several
-        // candidates through the exact source-isolated HTTP client. Dead 403/404 URLs are pushed to
-        // the end and a confirmed source becomes default. This removes many avoidable red-screen
-        // failures while retaining unprobed fallbacks for Media3.
-        safeSources = prioritizeReachableSources(
-            sources = safeSources,
-            policy = sessionPolicy,
-            sourceKey = adapter.id,
-            referer = resolved.playerPageUrl.ifBlank { initialUrl },
-        )
         val selected = safeSources.firstOrNull { it.isDefault } ?: safeSources.firstOrNull()
         diagnostics.recordPlayback(
             adapter.id,
@@ -143,7 +219,7 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         )
 
         val out = video.copy(
-            title = resolved.title.ifBlank { video.title },
+            title = pickTitle(video.title, resolved.title),
             thumbnailUrl = resolved.thumbnailUrl
                 .takeIf { it.isBlank() || isCurrentlyAllowed(it, adapter, discoveredHosts) }
                 .orEmpty()
@@ -157,38 +233,23 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
             audioTracks = resolved.audioTracks,
             textTracks = safeTextTracks,
         )
-        PlaybackLoadResult(true, PlaybackSession(out, sessionPolicy, adapter.id))
+        PlaybackLoadResult(true, PlaybackSession(out, sessionPolicy, adapter.id, referer, selection.summary, selection.best.name.lowercase(), expectedSec, selection.details()))
     }
 
-    private fun prioritizeReachableSources(
+    private suspend fun selectStreams(
         sources: List<MediaSource>,
-        policy: NetworkPolicy,
-        sourceKey: String,
+        adapter: AdapterDefinition,
         referer: String,
-    ): List<MediaSource> {
-        if (sources.size <= 1) return sources
-        val client = http.streamingClient(policy, sourceKey)
-        val scored = sources.mapIndexed { index, source ->
-            val confirmed = if (index < SOURCE_PREFLIGHT_LIMIT) runCatching {
-                val request = Request.Builder()
-                    .url(source.url)
-                    .header("Range", "bytes=0-65535")
-                    .header("Accept", "application/vnd.apple.mpegurl,application/dash+xml,video/*,*/*;q=0.5")
-                    .apply { if (referer.isNotBlank()) header("Referer", referer) }
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    response.isSuccessful || response.code == 206
-                }
-            }.getOrDefault(false) else false
-            Triple(source, confirmed, index)
-        }
-        val ordered = scored.sortedWith(
-            compareByDescending<Triple<MediaSource, Boolean, Int>> { it.second }
-                .thenByDescending { it.first.isDefault }
-                .thenBy { it.third },
-        ).map { it.first }
-        val anyConfirmed = scored.any { it.second }
-        return if (!anyConfirmed) ordered else ordered.mapIndexed { index, source -> source.copy(isDefault = index == 0) }
+        expectedSec: Int,
+        hints: StreamHints,
+        pages: List<Pair<String, String>>,
+        exhaustive: Boolean = false,
+    ): StreamSelection {
+        // Probing is read-only and public-HTTPS-only (UrlPolicy); candidate CDN hosts are admitted afterwards.
+        val client = http.streamingClient(NetworkPolicy(emptyList(), allowCookies = adapter.allowCookies), adapter.id)
+        return runCatching {
+            kotlinx.coroutines.withTimeoutOrNull(if (exhaustive) SELECT_TIMEOUT_MS + 20_000L else SELECT_TIMEOUT_MS) { StreamSelector(client, referer).select(sources, expectedSec, hints, pages, exhaustive) }
+        }.getOrNull() ?: StreamSelection(sources, emptyList(), expectedSec, StreamVerdict.UNKNOWN)
     }
 
     private suspend fun fetchWithSafeDiscoveredRedirects(
@@ -281,6 +342,21 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         return adapter.allowedHosts.isEmpty() || UrlPolicy.isHostAllowed(host, adapter.allowedHosts)
     }
 
+    /**
+     * Название карточки из поиска надёжнее, чем <title> страницы просмотра («Videos», «Watch», имя сайта).
+     * Название со страницы берём только если у карточки его нет или оно похоже на слаг из URL.
+     */
+    private fun pickTitle(card: String, page: String): String {
+        val c = card.trim()
+        val p = page.trim()
+        if (c.isBlank()) return p
+        if (p.isBlank()) return c
+        val generic = setOf("video", "videos", "watch", "player", "видео", "смотреть", "home", "главная")
+        if (p.lowercase() in generic || p.length < 4) return c
+        val slugLike = !c.contains(' ') && (c.contains('-') || c.contains('_'))
+        return if (slugLike) p else c
+    }
+
     private fun isCurrentlyAllowed(
         url: String,
         adapter: AdapterDefinition,
@@ -307,6 +383,6 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
 
     companion object {
         private const val MAX_DISCOVERED_HOSTS = 8
-        private const val SOURCE_PREFLIGHT_LIMIT = 4
+        private const val SELECT_TIMEOUT_MS = 35_000L
     }
 }

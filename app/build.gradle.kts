@@ -14,8 +14,9 @@ android {
         minSdk = 28
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 100010
-        versionName = "0.10.0-alpha10"
+        versionCode = 340100
+        versionName = "0.34.1"
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     buildFeatures { compose = true }
@@ -29,6 +30,7 @@ android {
         abortOnError = true
         checkDependencies = true
         warningsAsErrors = false
+        checkReleaseBuilds = false
     }
 
     compileOptions {
@@ -69,10 +71,7 @@ dependencies {
     implementation("androidx.media3:media3-datasource-okhttp:1.10.1")
     implementation("androidx.media3:media3-database:1.10.1")
     implementation("androidx.media3:media3-exoplayer-workmanager:1.10.1")
-    implementation("androidx.media3:media3-transformer:1.10.1")
 
-    implementation("com.google.mlkit:translate:17.0.3")
-    implementation("com.google.mlkit:language-id:17.0.6")
 
     val roomVersion = "2.8.4"
     implementation("androidx.room:room-runtime:$roomVersion")

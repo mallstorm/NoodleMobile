@@ -18,6 +18,7 @@ object RuntimeEngineRegistry {
         HlsManifestEngine(),
         DashManifestEngine(),
         OEmbedEngine(),
+        AutoCatalogEngine(),
         DeclarativeHtmlEngine(),
         JsonApiEngine(),
         WordPressRestEngine(),
@@ -29,7 +30,8 @@ object RuntimeEngineRegistry {
         }
     }
 
-    val implementedIds: Set<String> get() = engines.mapTo(linkedSetOf()) { it.id }
+    val registeredIds: List<String> get() = engines.map { it.id }
+    val implementedIds: Set<String> get() = registeredIds.toSet()
 
     fun find(idOrAlias: String): SourceEngine? {
         val raw = idOrAlias.trim().lowercase()

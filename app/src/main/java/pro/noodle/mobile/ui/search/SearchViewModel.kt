@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -53,12 +54,39 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     private val semanticStore = SourceStatusStore(FileRefs.semantic(runtimeRepo.paths))
     private val _state = MutableStateFlow(SearchUiState())
     val state: StateFlow<SearchUiState> = _state.asStateFlow()
+
+    init {
+        // Историю запросов приложение больше не хранит: чистим то, что осталось от прошлых версий.
+        app.getSharedPreferences("noodle_search_history", android.content.Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
     private var generation = 0L
+    /** Все найденные ролики без склейки: ранжирование и склейка дублей пересчитываются из них при каждой догрузке. */
+    private var rawItems: List<VideoItem> = emptyList()
+    private var alternates: Map<String, List<VideoItem>> = emptyMap()
     private var searchJob: Job? = null
     private var pagingJob: Job? = null
     private var resolveJob: Job? = null
     private var nextPage = 1
     private var lastPagingFinishedAtMs = 0L
+    private var emptyStreak = 0
+    private var pagingFailures = 0
+
+    private fun prefetchLoop(g: Long) {
+        viewModelScope.launch {
+            var rounds = 0
+            while (g == generation && rounds < PREFETCH_ROUNDS) {
+                val st = _state.value
+                if (!st.hasMore || st.items.size >= PREFETCH_TARGET) break
+                if (st.loadingMore) { delay(300); rounds++; continue }
+                lastPagingFinishedAtMs = 0L
+                loadMore()
+                delay(250)
+                while (g == generation && _state.value.loadingMore) delay(200)
+                rounds++
+            }
+        }
+    }
 
     /**
      * Thumbnails used to be retained forever as full-size ARGB bitmaps. A single compressed
@@ -76,23 +104,17 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         if (url.isBlank()) return null
         thumbnailCache.get(url)?.let { return it }
         if (url in thumbnailMisses) return null
-        val adapter = searchRepo.adapterFor(video) ?: return null
-        val result = http.fetchBytes(
-            url = url,
-            policy = pro.noodle.mobile.core.network.NetworkPolicy(
-                adapter.allowedHosts,
-                allowCookies = adapter.allowCookies,
-                maxResponseBytes = THUMBNAIL_MAX_RESPONSE_BYTES,
-            ),
-            sourceKey = adapter.id,
-            accept = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.5",
-            referer = adapter.baseUrl,
+        val adapter = searchRepo.adapterFor(video)
+        val result = pro.noodle.mobile.core.media.ThumbnailFetcher.fetch(
+            http, video, adapter?.baseUrl.orEmpty(), adapter?.id ?: video.sourceName.ifBlank { "thumbnails" },
+            adapter?.allowCookies ?: false, THUMBNAIL_MAX_RESPONSE_BYTES,
         )
-        if (!result.success || result.bytes.isEmpty()) {
-            thumbnailMisses += url
+        val bytes = result.bytes
+        if (bytes == null || bytes.isEmpty()) {
+            if (result.status != 0) thumbnailMisses += url
             return null
         }
-        val bitmap = withContext(Dispatchers.Default) { decodeThumbnail(result.bytes) }
+        val bitmap = withContext(Dispatchers.Default) { decodeThumbnail(bytes) }
         if (bitmap == null) {
             thumbnailMisses += url
             return null
@@ -136,9 +158,13 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         pagingJob?.cancel()
         resolveJob?.cancel()
         nextPage = 1
+        emptyStreak = 0
+        pagingFailures = 0
         lastPagingFinishedAtMs = 0L
         thumbnailCache.evictAll()
         thumbnailMisses.clear()
+        rawItems = emptyList()
+        alternates = emptyMap()
         _state.update {
             it.copy(
                 loading = true,
@@ -155,19 +181,24 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 // Adapter verification, package hashing and HTML parsing are blocking/CPU-heavy.
                 // Never execute them on the Compose/UI dispatcher.
-                val batch = withContext(Dispatchers.IO) { searchRepo.search(q) }
+                val batch = withContext(Dispatchers.IO) { searchRepo.search(q, maxPerSource = INITIAL_PER_SOURCE) }
                 if (g != generation) return@launch
-                val ranked = withContext(Dispatchers.IO) { rankItems(batch.items, q) }
+                val noSources = batch.items.isEmpty() && withContext(Dispatchers.IO) { !searchRepo.hasAdapters() }
+                rawItems = batch.items
+                val ranked = withContext(Dispatchers.IO) { mergeDuplicates(rankItems(batch.items, q)) }
                 if (g != generation) return@launch
                 _state.update {
                     it.copy(
                         loading = false,
                         items = ranked,
                         errors = batch.errors,
-                        hasMore = batch.items.isNotEmpty(),
-                        message = if (batch.items.isEmpty()) "Ничего не найдено" else "",
+                        hasMore = true,
+                        message = if (noSources) "Источников нет. Добавьте сайт: Ещё → Источники → «Добавить сайт»." else if (batch.items.isEmpty()) "Ничего не найдено" else "",
                     )
                 }
+                // Лента должна быть «предзагружена»: сразу дотягиваем следующие страницы,
+                // пока не наберётся комфортный запас карточек.
+                if (batch.items.isNotEmpty()) prefetchLoop(g)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
@@ -206,22 +237,25 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (g != generation) return@launch
                 val incoming = batches.flatMap { it.second.items }
-                val old = _state.value.items
+                val old = rawItems
                 val seen = old.mapTo(HashSet()) { stableKey(it) }
                 val fresh = incoming.filter { seen.add(stableKey(it)) }
                 nextPage = startPage + PAGE_BURST
-                val pagingErrors = batches.flatMap { it.second.errors }
-                    .distinctBy { "${it.sourceId}|${it.errorCode}|${it.message}" }
-                val ranked = withContext(Dispatchers.IO) { rankItems(old + fresh, q) }
+                val cleanEmpty = fresh.isEmpty() && batches.all { it.second.errors.isEmpty() }
+                if (fresh.isNotEmpty()) emptyStreak = 0 else if (cleanEmpty) emptyStreak++ else emptyStreak = emptyStreak.coerceAtLeast(0)
+                if (fresh.isEmpty() && !cleanEmpty) pagingFailures++ else pagingFailures = 0
+                rawItems = old + fresh
+                val ranked = withContext(Dispatchers.IO) { mergeDuplicates(rankItems(rawItems, q)) }
                 if (g != generation) return@launch
                 lastPagingFinishedAtMs = SystemClock.elapsedRealtime()
                 _state.update {
                     it.copy(
                         loadingMore = false,
                         items = ranked,
-                        errors = (it.errors + pagingErrors).distinctBy { e -> "${e.sourceId}|${e.errorCode}|${e.message}" },
-                        hasMore = fresh.isNotEmpty(),
-                        message = if (fresh.isEmpty()) "Больше результатов на следующих страницах не найдено" else "",
+                        // Дозагрузка ленты молча: конец выдачи или сбой страницы — это не ошибка источника.
+                        errors = it.errors,
+                        hasMore = emptyStreak < MAX_EMPTY_STREAK && (fresh.isNotEmpty() || pagingFailures < MAX_FAILED_STREAK),
+                        message = "",
                     )
                 }
             } catch (cancelled: CancellationException) {
@@ -229,9 +263,11 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 if (g != generation) return@launch
                 lastPagingFinishedAtMs = SystemClock.elapsedRealtime()
+                pagingFailures++
                 _state.update {
                     it.copy(
                         loadingMore = false,
+                        hasMore = pagingFailures < MAX_FAILED_STREAK,
                         message = "Ошибка догрузки: ${e.message ?: e.javaClass.simpleName}",
                     )
                 }
@@ -246,6 +282,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun rankItems(items: List<VideoItem>, query: String): List<VideoItem> {
         val terms = query.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+        val latinTerms = (pro.noodle.mobile.core.source.SourceNames.altQuery(query) ?: "").lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
         val adapterScores = HashMap<String, Int>()
         fun sourceScore(video: VideoItem): Int {
             val adapter = searchRepo.adapterFor(video) ?: return 0
@@ -265,10 +302,10 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
             val title = video.title.lowercase()
             var score = sourceScore(video)
             if (terms.isNotEmpty()) {
-                val matched = terms.count { it in title }
+                val matched = terms.indices.count { i -> terms[i] in title || latinTerms.getOrNull(i)?.let { it in title } == true }
                 score += matched * 25
                 if (matched == terms.size) score += 35
-                if (title.startsWith(query.lowercase())) score += 10
+                if (title.startsWith(query.lowercase()) || latinTerms.isNotEmpty() && title.startsWith(latinTerms.joinToString(" "))) score += 10
             }
             if (video.thumbnailUrl.isNotBlank()) score += 5
             if (video.duration.isNotBlank()) score += 4
@@ -280,6 +317,45 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
             .sortedWith(compareByDescending<IndexedValue<VideoItem>> { score(it.value) }.thenBy { it.index })
             .map { it.value }
     }
+
+    private fun normTitle(t: String): String =
+        t.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().replace(Regex("\\s+"), " ")
+
+    private fun durationSec(d: String): Int {
+        val p = d.trim().split(':').map { it.toIntOrNull() ?: return 0 }
+        return when (p.size) { 2 -> p[0] * 60 + p[1]; 3 -> p[0] * 3600 + p[1] * 60 + p[2]; else -> 0 }
+    }
+
+    /**
+     * Склейка: один и тот же ролик с разных сайтов показывается одной карточкой (лучшая по рангу),
+     * остальные копии запоминаются как запасные источники — если первая не откроется, пробуем их.
+     * Склеиваем только при совпадении нормализованного названия (≥12 символов) и длительности ±5 с
+     * (если длительность указана у обоих) и только между разными сайтами.
+     */
+    private fun mergeDuplicates(ranked: List<VideoItem>): List<VideoItem> {
+        val primaries = LinkedHashMap<String, VideoItem>()
+        val alts = HashMap<String, MutableList<VideoItem>>()
+        val byTitle = HashMap<String, MutableList<String>>()
+        for (v in ranked) {
+            val key = normTitle(v.title)
+            val id = v.id.ifBlank { stableKey(v) }
+            var target: String? = null
+            if (key.length >= 12) {
+                val d = durationSec(v.duration)
+                target = byTitle[key].orEmpty().firstOrNull { pid ->
+                    val p = primaries[pid]!!
+                    val pd = durationSec(p.duration)
+                    p.sourceBaseUrl != v.sourceBaseUrl && (d == 0 || pd == 0 || kotlin.math.abs(d - pd) <= 5)
+                }
+            }
+            if (target != null) alts.getOrPut(target) { mutableListOf() }.add(v)
+            else { primaries[id] = v; if (key.length >= 12) byTitle.getOrPut(key) { mutableListOf() }.add(id) }
+        }
+        alternates = alts
+        return primaries.values.toList()
+    }
+
+    fun altCount(video: VideoItem): Int = alternates[video.id.ifBlank { stableKey(video) }]?.size ?: 0
 
     fun addFavorite(video: VideoItem) {
         viewModelScope.launch {
@@ -297,10 +373,21 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(resolving = true, message = "") }
         resolveJob = viewModelScope.launch {
             userMedia.saveHistory(video, 0L, 0L)
-            val r = playbackRepo.resolve(video, adapter)
+            var r = playbackRepo.resolve(video, adapter)
+            if (!(r.success && r.session != null)) {
+                for (alt in alternates[video.id.ifBlank { stableKey(video) }].orEmpty()) {
+                    val a = searchRepo.adapterFor(alt) ?: continue
+                    val rr = playbackRepo.resolve(alt, a)
+                    if (rr.success && rr.session != null) { r = rr; break }
+                }
+            }
             _state.update {
                 if (r.success && r.session != null) {
                     it.copy(resolving = false, playback = r.session)
+                } else if (!video.id.startsWith("portal-") && pro.noodle.mobile.core.search.ServiceCardFilter.isNoMediaCode(r.errorCode)) {
+                    // Не ролик (служебная/пустая страница): карточку убираем из ленты, без красной плашки.
+                    rawItems = rawItems.filterNot { x -> x.watchUrl.equals(video.watchUrl, true) }
+                    it.copy(resolving = false, message = "", items = it.items.filterNot { x -> x.watchUrl.equals(video.watchUrl, true) })
                 } else {
                     it.copy(resolving = false, message = "${r.errorCode}: ${r.errorMessage}")
                 }
@@ -310,6 +397,8 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
 
     fun streamingClient(session: PlaybackSession): OkHttpClient =
         http.streamingClient(session.networkPolicy, session.sourceKey)
+
+    fun clearMessage() = _state.update { it.copy(message = "") }
 
     fun closePlayer() {
         resolveJob?.cancel()
@@ -326,9 +415,15 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         "${v.sourceBaseUrl}|${v.remoteId}|${v.watchUrl}".lowercase()
 
     companion object {
-        private const val PAGE_BURST = 1
-        private const val PAGE_SIZE = 18
-        private const val PAGING_COOLDOWN_MS = 1_500L
+        private const val MAX_RECENT = 12
+        private const val INITIAL_PER_SOURCE = 40
+        private const val PREFETCH_TARGET = 60
+        private const val PREFETCH_ROUNDS = 4
+        private const val MAX_EMPTY_STREAK = 2
+        private const val MAX_FAILED_STREAK = 4
+        private const val PAGE_BURST = 2
+        private const val PAGE_SIZE = 24
+        private const val PAGING_COOLDOWN_MS = 400L
         private const val THUMBNAIL_CACHE_KB = 16 * 1024
         private const val THUMBNAIL_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val THUMBNAIL_TARGET_MAX_DIMENSION = 512
