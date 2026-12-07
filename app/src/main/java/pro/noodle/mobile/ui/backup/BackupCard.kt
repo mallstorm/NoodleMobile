@@ -15,7 +15,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import pro.noodle.mobile.core.backup.BackupService
@@ -102,8 +101,7 @@ internal class BackupViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-internal fun BackupCard(vm: BackupViewModel = viewModel()) {
-    var askExport by remember { mutableStateOf(false) }
+internal fun BackupFilePickers(vm: BackupViewModel): () -> Unit {
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream"), vm::save)
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), vm::selectSource)
     LaunchedEffect(vm.needsDestination) {
@@ -112,13 +110,19 @@ internal fun BackupCard(vm: BackupViewModel = viewModel()) {
             export.launch("NoodleMobile-${System.currentTimeMillis()}.noodlebackup")
         }
     }
+    return { importPicker.launch(arrayOf("*/*")) }
+}
+
+@Composable
+internal fun BackupCard(vm: BackupViewModel, pickSource: () -> Unit) {
+    var askExport by remember { mutableStateOf(false) }
     ElevatedCard(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Резервная копия", fontWeight = FontWeight.SemiBold)
             Text("Настройки, добавленные сайты, история, избранное и подключения Studio. Копия защищена паролем. Без пароля восстановить её нельзя.", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = { askExport = true }, enabled = !vm.busy) { Text("Экспорт") }
-                OutlinedButton(onClick = { importPicker.launch(arrayOf("*/*")) }, enabled = !vm.busy) { Text("Импорт") }
+                OutlinedButton(onClick = pickSource, enabled = !vm.busy) { Text("Импорт") }
             }
             if (vm.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (vm.message.isNotBlank()) Text(vm.message, style = MaterialTheme.typography.bodySmall)

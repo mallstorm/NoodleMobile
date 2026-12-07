@@ -35,6 +35,9 @@ import pro.noodle.mobile.core.storage.DownloadState
 import pro.noodle.mobile.core.version.BuildIdentity
 import pro.noodle.mobile.ui.NoodleTheme
 import pro.noodle.mobile.ui.SettingsViewModel
+import pro.noodle.mobile.ui.backup.BackupCard
+import pro.noodle.mobile.ui.backup.BackupFilePickers
+import pro.noodle.mobile.ui.backup.BackupViewModel
 import pro.noodle.mobile.ui.downloads.DownloadsViewModel
 import pro.noodle.mobile.ui.favorites.FavoritesViewModel
 import pro.noodle.mobile.ui.history.HistoryScreen
@@ -78,6 +81,9 @@ class MainActivity : ComponentActivity() {
         ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 701)
         setContent {
             val vm: SettingsViewModel = viewModel()
+            // Keep document callbacks registered while the app lock or a different screen is shown.
+            val backupVm: BackupViewModel = viewModel()
+            val pickBackup = BackupFilePickers(backupVm)
             val settings by vm.settings.collectAsState()
             val settingsLoaded by vm.settingsLoaded.collectAsState()
             var lockInitialized by remember { mutableStateOf(false) }
@@ -112,7 +118,7 @@ class MainActivity : ComponentActivity() {
                         ),
                     ) {
                         if (settings.lockMode == "none" || unlocked) {
-                            NoodleApp(vm)
+                            NoodleApp(vm, backupVm, pickBackup)
                         } else {
                             AppLockGate(settings) { unlocked = true }
                         }
@@ -133,7 +139,7 @@ enum class Section(val title: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NoodleApp(settingsVm: SettingsViewModel) {
+private fun NoodleApp(settingsVm: SettingsViewModel, backupVm: BackupViewModel, pickBackup: () -> Unit) {
     var section by rememberSaveable { mutableStateOf(Section.SEARCH) }
     val studioRequest = pro.noodle.mobile.ui.sources.StudioRequest.pending
     LaunchedEffect(studioRequest) { if (studioRequest != null) section = Section.MORE }
@@ -221,7 +227,7 @@ private fun NoodleApp(settingsVm: SettingsViewModel) {
                 Section.DOWNLOADS -> DownloadsScreen(downloadsVm)
                 Section.FAVORITES -> FavoritesScreen(favoritesVm)
                 Section.HISTORY -> HistoryScreen(historyVm)
-                Section.MORE -> MoreScreen(settingsVm)
+                Section.MORE -> MoreScreen(settingsVm, backupVm, pickBackup)
             }
             if (!playerActive) pro.noodle.mobile.ui.download.BatchBar(Modifier.align(Alignment.BottomCenter)) { section = Section.DOWNLOADS }
         }
@@ -448,7 +454,7 @@ private fun bytes(v: Long): String = when {
 private enum class MorePage { MENU, SOURCES, STUDIO, FINDER }
 
 @Composable
-private fun MoreScreen(settingsVm: SettingsViewModel) {
+private fun MoreScreen(settingsVm: SettingsViewModel, backupVm: BackupViewModel, pickBackup: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(MorePage.MENU) }
     val studioRequest = pro.noodle.mobile.ui.sources.StudioRequest.pending
     LaunchedEffect(studioRequest) { if (studioRequest != null) page = MorePage.STUDIO }
@@ -496,7 +502,7 @@ private fun MoreScreen(settingsVm: SettingsViewModel) {
                     )
                 }
             }
-            item { pro.noodle.mobile.ui.backup.BackupCard() }
+            item { BackupCard(backupVm, pickBackup) }
         }
     }
 }
