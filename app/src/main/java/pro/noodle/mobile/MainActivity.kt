@@ -21,8 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -455,17 +453,8 @@ private fun MoreScreen(settingsVm: SettingsViewModel) {
     val studioRequest = pro.noodle.mobile.ui.sources.StudioRequest.pending
     LaunchedEffect(studioRequest) { if (studioRequest != null) page = MorePage.STUDIO }
     BackHandler(enabled = page != MorePage.MENU) { page = MorePage.MENU }
-    val backupContext = LocalContext.current
-    val backupScope = rememberCoroutineScope()
-    var backupMessage by remember { mutableStateOf("") }
-    var backupBusy by remember { mutableStateOf(false) }
-    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) { backupBusy = true; backupScope.launch { backupMessage = pro.noodle.mobile.core.backup.BackupService(backupContext).export(uri).message; backupBusy = false } }
-    }
-    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { backupBusy = true; backupScope.launch { backupMessage = pro.noodle.mobile.core.backup.BackupService(backupContext).restore(uri).message; backupBusy = false } }
-    }
     when (page) {
+
         MorePage.SOURCES, MorePage.STUDIO -> Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -507,24 +496,7 @@ private fun MoreScreen(settingsVm: SettingsViewModel) {
                     )
                 }
             }
-            item {
-                ElevatedCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Резервная копия", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Избранное, история, добавленные сайты и настройки — одним файлом. Входы в нейросети не сохраняются.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { exportBackup.launch("noodle-backup.zip") }, enabled = !backupBusy) { Text("Экспорт") }
-                            OutlinedButton(onClick = { importBackup.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }, enabled = !backupBusy) { Text("Импорт") }
-                        }
-                        if (backupBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (backupMessage.isNotBlank()) Text(backupMessage, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
+            item { pro.noodle.mobile.ui.backup.BackupCard() }
         }
     }
 }
