@@ -21,8 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +35,9 @@ import pro.noodle.mobile.core.storage.DownloadState
 import pro.noodle.mobile.core.version.BuildIdentity
 import pro.noodle.mobile.ui.NoodleTheme
 import pro.noodle.mobile.ui.SettingsViewModel
+import pro.noodle.mobile.ui.backup.BackupCard
+import pro.noodle.mobile.ui.backup.BackupFilePickers
+import pro.noodle.mobile.ui.backup.BackupViewModel
 import pro.noodle.mobile.ui.downloads.DownloadsViewModel
 import pro.noodle.mobile.ui.favorites.FavoritesViewModel
 import pro.noodle.mobile.ui.history.HistoryScreen
@@ -80,6 +81,9 @@ class MainActivity : ComponentActivity() {
         ) requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 701)
         setContent {
             val vm: SettingsViewModel = viewModel()
+            // Keep document callbacks registered while the app lock or a different screen is shown.
+            val backupVm: BackupViewModel = viewModel()
+            val pickBackup = BackupFilePickers(backupVm)
             val settings by vm.settings.collectAsState()
             val settingsLoaded by vm.settingsLoaded.collectAsState()
             var lockInitialized by remember { mutableStateOf(false) }
@@ -114,7 +118,7 @@ class MainActivity : ComponentActivity() {
                         ),
                     ) {
                         if (settings.lockMode == "none" || unlocked) {
-                            NoodleApp(vm)
+                            NoodleApp(vm, backupVm, pickBackup)
                         } else {
                             AppLockGate(settings) { unlocked = true }
                         }
@@ -135,7 +139,7 @@ enum class Section(val title: String) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun NoodleApp(settingsVm: SettingsViewModel) {
+private fun NoodleApp(settingsVm: SettingsViewModel, backupVm: BackupViewModel, pickBackup: () -> Unit) {
     var section by rememberSaveable { mutableStateOf(Section.SEARCH) }
     val studioRequest = pro.noodle.mobile.ui.sources.StudioRequest.pending
     LaunchedEffect(studioRequest) { if (studioRequest != null) section = Section.MORE }
@@ -223,7 +227,7 @@ private fun NoodleApp(settingsVm: SettingsViewModel) {
                 Section.DOWNLOADS -> DownloadsScreen(downloadsVm)
                 Section.FAVORITES -> FavoritesScreen(favoritesVm)
                 Section.HISTORY -> HistoryScreen(historyVm)
-                Section.MORE -> MoreScreen(settingsVm)
+                Section.MORE -> MoreScreen(settingsVm, backupVm, pickBackup)
             }
             if (!playerActive) pro.noodle.mobile.ui.download.BatchBar(Modifier.align(Alignment.BottomCenter)) { section = Section.DOWNLOADS }
         }
@@ -450,22 +454,13 @@ private fun bytes(v: Long): String = when {
 private enum class MorePage { MENU, SOURCES, STUDIO, FINDER }
 
 @Composable
-private fun MoreScreen(settingsVm: SettingsViewModel) {
+private fun MoreScreen(settingsVm: SettingsViewModel, backupVm: BackupViewModel, pickBackup: () -> Unit) {
     var page by rememberSaveable { mutableStateOf(MorePage.MENU) }
     val studioRequest = pro.noodle.mobile.ui.sources.StudioRequest.pending
     LaunchedEffect(studioRequest) { if (studioRequest != null) page = MorePage.STUDIO }
     BackHandler(enabled = page != MorePage.MENU) { page = MorePage.MENU }
-    val backupContext = LocalContext.current
-    val backupScope = rememberCoroutineScope()
-    var backupMessage by remember { mutableStateOf("") }
-    var backupBusy by remember { mutableStateOf(false) }
-    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
-        if (uri != null) { backupBusy = true; backupScope.launch { backupMessage = pro.noodle.mobile.core.backup.BackupService(backupContext).export(uri).message; backupBusy = false } }
-    }
-    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) { backupBusy = true; backupScope.launch { backupMessage = pro.noodle.mobile.core.backup.BackupService(backupContext).restore(uri).message; backupBusy = false } }
-    }
     when (page) {
+
         MorePage.SOURCES, MorePage.STUDIO -> Column(Modifier.fillMaxSize()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp),
@@ -507,24 +502,7 @@ private fun MoreScreen(settingsVm: SettingsViewModel) {
                     )
                 }
             }
-            item {
-                ElevatedCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Резервная копия", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Избранное, история, добавленные сайты и настройки — одним файлом. Входы в нейросети не сохраняются.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { exportBackup.launch("noodle-backup.zip") }, enabled = !backupBusy) { Text("Экспорт") }
-                            OutlinedButton(onClick = { importBackup.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }, enabled = !backupBusy) { Text("Импорт") }
-                        }
-                        if (backupBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        if (backupMessage.isNotBlank()) Text(backupMessage, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            }
+            item { BackupCard(backupVm, pickBackup) }
         }
     }
 }

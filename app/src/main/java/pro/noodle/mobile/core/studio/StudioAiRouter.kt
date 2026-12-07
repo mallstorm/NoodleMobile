@@ -603,6 +603,52 @@ class StudioAiRouter(context: Context) {
         }.getOrNull()
     }
 
+    // Export only portable Studio fields. Raw tokens never leave the encrypted full-backup path.
+    internal fun portableBackup(): JSONObject = JSONObject().apply {
+        val fields = listOf(KEY_PROVIDER, KEY_KILO_EMAIL, KEY_GPT_HOST) +
+            StudioAiProvider.entries.map { "model_${it.wireName}" }
+        fields.forEach { k -> prefs.getString(k, null)?.let { put(k, it) } }
+        portableSecretKeys.forEach { k ->
+            prefs.getString(k, null)?.let { stored ->
+                val value = try { vault.decrypt(stored) }
+                catch (_: Exception) { error("Не удалось прочитать сохранённое подключение Studio. Переподключите аккаунт.") }
+                if (value.isNotBlank()) put(k, value)
+            }
+        }
+    }
+
+    internal fun preparePortableRestore(data: JSONObject): Map<String, String> {
+        val models = StudioAiProvider.entries.map { "model_${it.wireName}" }
+        val fields = listOf(KEY_PROVIDER, KEY_KILO_EMAIL, KEY_GPT_HOST) + models
+        return buildMap {
+            fields.forEach { k -> if (data.has(k)) put(k, data.getString(k)) }
+            portableSecretKeys.forEach { k ->
+                if (data.has(k)) {
+                    val plain = data.getString(k)
+                    require(plain.length in 1..131072) { "Некорректное подключение Studio в копии." }
+                    val portable = if (k == KEY_KILO_TOKEN) plain else {
+                        val json = JSONObject(plain)
+                        val field = if (k == KEY_CLINE_CREDENTIALS) "accessToken" else "access_token"
+                        require(json.getString(field).isNotBlank()) { "Некорректное подключение Studio в копии." }
+                        // Discover the official xAI endpoint again instead of accepting one from a file.
+                        if (k == KEY_GROK) json.remove("token_endpoint")
+                        json.toString()
+                    }
+                    put(k, vault.encrypt(portable))
+                }
+            }
+        }
+    }
+
+    internal fun commitPortableRestore(prepared: Map<String, String>): Int {
+        val edit = prefs.edit()
+        prepared.forEach { (k, v) -> edit.putString(k, v) }
+        check(edit.commit()) { "Не удалось записать подключения Studio." }
+        return portableSecretKeys.count { it in prepared }
+    }
+
+    private val portableSecretKeys get() = listOf(KEY_KILO_TOKEN, KEY_CLINE_CREDENTIALS, KEY_GPT, KEY_GROK)
+
     private fun writeSecret(key: String, value: String) {
         prefs.edit().putString(key, vault.encrypt(value)).apply()
     }

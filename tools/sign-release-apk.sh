@@ -33,7 +33,7 @@ APK_BADGING_OUT="$work/APK_BADGING.txt" bash tools/verify-apk.sh "$work/signed.a
 grep -Fx "native-code: 'arm64-v8a'" "$work/APK_BADGING.txt" >/dev/null
 out=build-certification/signed-release
 mkdir -p "$out"
-cp "$work/signed.apk" "$out/NoodleMobile-v0.34.1-SNP-Studio-arm64.apk"
+cp "$work/signed.apk" "$out/NoodleMobile-v0.34.2-SNP-Studio-arm64.apk"
 cp "$work/signature.txt" "$out/SIGNATURE.txt"
 cp "$work/APK_BADGING.txt" "$out/APK_BADGING.txt"
 (cd "$out"; sha256sum ./*.apk > SHA256.txt)

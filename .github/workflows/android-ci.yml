@@ -108,7 +108,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: NoodleMobile-0.34.1-SNP-Studio-debug-API37
+          name: NoodleMobile-0.34.2-SNP-Studio-debug-API37
           if-no-files-found: error
           retention-days: 30
           path: |
@@ -134,7 +134,7 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
         with:
-          name: NoodleMobile-0.34.1-SNP-Studio-signed-arm64
+          name: NoodleMobile-0.34.2-SNP-Studio-signed-arm64
           if-no-files-found: error
           retention-days: 30
           path: build-certification/signed-release/
