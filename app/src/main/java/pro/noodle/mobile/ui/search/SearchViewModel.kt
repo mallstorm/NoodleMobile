@@ -416,13 +416,13 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val MAX_RECENT = 12
-        private const val INITIAL_PER_SOURCE = 40
+        private const val INITIAL_PER_SOURCE = pro.noodle.mobile.core.portal.VkVideoProtocol.INITIAL_COUNT
         private const val PREFETCH_TARGET = 60
         private const val PREFETCH_ROUNDS = 4
         private const val MAX_EMPTY_STREAK = 2
         private const val MAX_FAILED_STREAK = 4
         private const val PAGE_BURST = 2
-        private const val PAGE_SIZE = 24
+        private const val PAGE_SIZE = pro.noodle.mobile.core.portal.VkVideoProtocol.PAGE_COUNT
         private const val PAGING_COOLDOWN_MS = 400L
         private const val THUMBNAIL_CACHE_KB = 16 * 1024
         private const val THUMBNAIL_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
