@@ -1,112 +1,34 @@
 # NoodleMobile
 
-**NoodleMobile** — нативное Android-приложение для многоисточникового поиска, разрешения и воспроизведения медиа через изолированные SNP-адаптеры и runtime-движки.
+Android-приложение для поиска и просмотра видео из нескольких источников. Источники подключаются через изолированные SNP-адаптеры, а воспроизведением управляет Media3. Ветка `main` содержит редакцию **SNP Studio**; **Cinema Edition** развивается отдельно.
 
-## Текущий baseline
+## Что умеет приложение
 
-- Версия: `0.34.2`
-- versionCode: `340200`
-- applicationId: `pro.noodle.mobile`
-- Текущая линия: **SNP Studio**
-- minSdk: `28`
-- compileSdk / targetSdk: `37`
-- Android Platform: `37.0`
-- Build Tools: `36.0.0`
-- JDK: `21`
-- Java bytecode target: `17`
-- Gradle: `9.5.1`
-- Android Gradle Plugin: `9.3.1`
-- Kotlin: `2.4.10`
-- KSP: `2.3.11`
-- Compose BOM: `2026.06.00`
-- Media3: `1.10.1`
-- Room: `2.8.4`
-- DataStore: `1.2.1`
-- WorkManager: `2.11.2`
-- WebKit: `1.16.0`
-- SNP compatibility contract: `1.9.0`
+- Поиск по включённым источникам, предпросмотр в карточках и сохранение позиции просмотра.
+- Единый конвейер определения адреса медиапотока с 15 движками, в том числе для HTML5, Video.js, HLS, DASH, JW Player, цепочек iframe, JSON/API, WordPress REST, oEmbed и KVS. Для совместимых источников есть резервный режим в изолированном WebView.
+- Выбор качества, аудиодорожек и субтитров, режим «картинка в картинке», избранное и загрузки. Поддерживаются обычная загрузка и офлайн-загрузка адаптивных потоков HLS/DASH.
+- Source Center и Source Health для управления источниками и диагностики. SNP Studio, Marketplace и Trusted Keys для работы с адаптерами, их импорта, обновления, отката и восстановления.
+- Раздельные списки разрешённых доменов и файлы cookie для источников, проверка перенаправлений и пакетов SNP. Глобальный доступ по незашифрованному HTTP и обход проверки TLS не включены.
 
-## Структура репозитория
+## Резервная копия
 
-`main` содержит обычное развёрнутое Android source tree. Старый source ZIP и временные overlay/hotfix-скрипты больше не являются частью рабочего проекта: все сертифицированные изменения интегрированы непосредственно в исходники.
+В меню **Ещё → Резервная копия** задайте отдельный пароль не короче 12 символов и сохраните файл `.noodlebackup`. Не удаляйте приложение до сообщения «Копия сохранена и проверена»: приложение перечитывает файл и сверяет размер и SHA-256.
 
-```text
-app/                         Android application module
-gradle/                      Gradle wrapper metadata
-tools/                       build/verification utilities
-docs/                        актуальная проектная документация
-ci/                          live compatibility probes
-.github/workflows/           GitHub Actions
-build.gradle.kts             root Gradle build
-settings.gradle.kts          Gradle settings
-gradle.properties            Gradle configuration
-```
-
-## Основные возможности
-
-- многоисточниковый поиск по включённым SNP-источникам;
-- 15 runtime-движков и единый Resolver Pipeline;
-- HTML5, Video.js, HLS, DASH, JW Player, iframe-chain, JSON/API, WordPress REST, oEmbed, legacy/KVS engines;
-- source-scoped host policy, Safe DNS и redirect validation;
-- sandboxed WebView fallback;
-- Media3 playback, качество, аудиодорожки, субтитры и Picture-in-Picture;
-- сохранение позиции просмотра;
-- progressive download и adaptive HLS/DASH offline;
-- Room + DataStore, Favorites и Downloads;
-- Source Center, Source Health и Diagnostics;
-- импорт, обновление, rollback и repair SNP-адаптеров;
-- Marketplace, Trusted Keys и Adapter Studio;
-- manifest/integrity verification и защита ZIP-import от traversal/duplicate paths.
-
-## SNP Studio 0.34.1
-
-Базовый код соответствует тегу v0.34.1-snpstudio-r110, включая исправленное зеркальное отображение видео. Cinema Edition остаётся отдельной веткой.
-
-### Унаследованные изменения MultiSource Hotfix 2
-
-В текущие исходники уже интегрированы:
-
-- source-scoped CDN/migration hosts, подтверждённые live-probe;
-- KVS mixed-layout parsing для `/video/*` и `/videos/*`;
-- актуальный Video-laba search endpoint;
-- безопасные search endpoint fallbacks;
-- нормализация relative URL относительно final origin;
-- secure thumbnail loading через тот же SNP/Safe DNS policy;
-- thumbnail cache и реальные preview в карточках поиска;
-- улучшенная диагностика blocked playback hosts;
-- реальные Android compiler/lint fixes;
-- Android `37.0` / `compileSdkMinor = 0`;
-- исправленные APK и androidTest APK certification scripts.
+Копия включает настройки, предпочтения источников, пользовательские SNP, избранное, историю и подключения Studio. При восстановлении история и избранное объединяются. Шифрование: AES-256-GCM, ключ выводится через PBKDF2-HMAC-SHA256 (600 000 итераций). Токены повторно защищаются Android Keystore на новом устройстве; недействительную сессию придётся открыть заново. Из старого незашифрованного ZIP токены не импортируются. Разрешение на папку загрузок, кэш, скачанные ролики, активные веб-сессии и доверенные ключи каталогов не переносятся.
 
 ## Сборка
 
-GitHub Actions собирает проект непосредственно из файлов `main`: unit tests → lint → debug APK → APK certification → androidTest APK → androidTest certification. При наличии устройства/emulator также запускаются instrumentation tests.
+Версия исходников: **0.34.2** (`versionCode 340200`, `pro.noodle.mobile`). Минимум Android 9 (API 28); APK собирается для ARM64.
 
-Последний baseline перед развёртыванием дерева был успешно сертифицирован как `NoodleMobile-0.10.0-alpha10-MultiSourceHotfix2-API37`. После миграции тот же build contract применяется напрямую к исходникам в корне репозитория.
+- JDK 21, целевой байткод Java 17.
+- Android Platform 37.0, Build Tools 36.0.0, `compileSdk` и `targetSdk` 37.
+- Gradle 9.5.1, Android Gradle Plugin 9.3.1, Kotlin 2.4.10, KSP 2.3.11.
+- Compose BOM 2026.06.00, Media3 1.10.1, Room 2.8.4, DataStore 1.2.1, WorkManager 2.11.2, WebKit 1.16.0. Контракт SNP 1.9.0.
 
-### Подпись ARM64 APK
+[Android CI](.github/workflows/android-ci.yml) запускает [сценарий проверки](tools/ci-android-build.sh): модульные тесты, lint, сборку и проверку debug APK и тестового APK. Инструментальные тесты запускаются при наличии устройства или эмулятора. Для PR не нужен релизный ключ. После отправки изменений в `main` или ручного запуска CI на `main` подписанный и проверенный ARM64 APK доступен в артефактах Actions; GitHub Release автоматически не публикуется.
 
-Проверки PR работают без release-ключа. После push в main или ручного CI на main релизный APK собирается, подписывается и проверяется, затем помещается в артефакты Actions. GitHub Release не публикуется автоматически.
+Подпись использует секреты Actions `NOODLE_KEYSTORE_BASE64` (двоичное хранилище в base64 без префикса), `NOODLE_KEYSTORE_PASSWORD` и при необходимости `NOODLE_KEY_ALIAS` и `NOODLE_KEY_PASSWORD`. Если пароль ключа не задан, используется пароль хранилища. Старый публичный сертификат не принимается. Закрытые ключи и пароли не хранятся в Git.
 
-Основные Actions Secrets: `NOODLE_KEYSTORE_BASE64` (base64 двоичного keystore без префикса), `NOODLE_KEYSTORE_PASSWORD`, а при необходимости `NOODLE_KEY_ALIAS` и `NOODLE_KEY_PASSWORD`. Если последний не задан, используется пароль хранилища. Поддерживаемые имена для существующих Secrets перечислены в Android CI. Старый публичный сертификат запрещён, а отсутствие Secrets останавливает этап подписи. Закрытые ключи и пароли не хранятся в Git.
+## Исходники
 
-## Безопасность
-
-- глобальный cleartext не включается;
-- разрешённые hosts изолированы по SNP-источникам;
-- redirects повторно проходят validation;
-- cookies разделены по источникам;
-- WebView permissions не выдаются автоматически;
-- TLS bypass не используется;
-- adapter packages проходят manifest/integrity и compatibility checks;
-- обновления поддерживают snapshot/rollback.
-
-## Разработка
-
-Все дальнейшие изменения вносятся непосредственно в `app/`, `tools/`, `docs/` и остальные файлы `main`. Новые исправления должны быть обычными source-коммитами, а не overlays поверх ZIP.
-
-## Полная резервная копия (0.34.2)
-
-В «Ещё → Резервная копия» задайте отдельный пароль не короче 12 символов. После подготовки сохраните файл `.noodlebackup`. Не удаляйте приложение, пока не появилось «Копия сохранена и проверена». Проверка перечитывает выбранный файл и сравнивает размер и SHA-256 с подготовленной копией. Восстановление объединяет историю и избранное и применяет содержащиеся в копии настройки.
-
-Контейнер AES-256-GCM / PBKDF2-HMAC-SHA256 (600 000 итераций) включает настройки, предпочтения источников, пользовательские SNP, избранное, историю и подключения Studio. Токены заново защищаются Android Keystore на новом устройстве; истёкшая или отозванная сессия потребует повторного входа. Старый незащищённый ZIP читается без переноса токенов. Права Android на папку загрузок, кэш, скачанные ролики, активные веб-сессии и доверенные ключи каталогов не переносятся.
+[`app/`](app/) содержит приложение, [`tools/`](tools/) — сборку и проверки, [`ci/`](ci/) — проверки совместимости источников, [`docs/`](docs/) — документацию. Изменения вносятся прямо в исходники: ZIP и временные накладки MultiSource Hotfix 2 больше не нужны. Базовая линия SNP Studio включает изменения тега `v0.34.1-snpstudio-r110`, в том числе исправление зеркального отображения видео.
