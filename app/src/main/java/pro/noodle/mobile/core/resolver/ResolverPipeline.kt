@@ -4,8 +4,20 @@ import pro.noodle.mobile.core.engine.EngineRegistry
 import pro.noodle.mobile.core.engine.runtime.*
 import pro.noodle.mobile.core.model.*
 
+data class ResolverDocument(val text: String, val effectiveUrl: String)
+
 fun interface ResolverFetcher {
     fun fetch(url: String): String?
+
+    /** HTTP callers should preserve the response URL after a successfully validated redirect. */
+    fun fetchDocument(url: String): ResolverDocument? = fetch(url)?.let { ResolverDocument(it, url) }
+
+    companion object {
+        fun withEffectiveUrl(load: (String) -> ResolverDocument?): ResolverFetcher = object : ResolverFetcher {
+            override fun fetch(url: String): String? = load(url)?.text
+            override fun fetchDocument(url: String): ResolverDocument? = load(url)
+        }
+    }
 }
 
 data class ResolverLimits(
@@ -27,7 +39,7 @@ object ResolverPipeline {
         val pipelineFetcher = fetcher
         val strategyList = mutableListOf<String>()
         val seenStrategies = linkedSetOf<String>()
-        val seenPages = linkedSetOf(pageUrl.lowercase())
+        val seenPages = linkedSetOf(pageUrl)
         val seenManifests = linkedSetOf<String>()
         val pages = ArrayDeque<Pair<String, Int>>()
 
@@ -73,21 +85,25 @@ object ResolverPipeline {
 
         var result = EngineResolveResult()
 
-        fun merge(source: EngineResolveResult) {
+        fun merge(source: EngineResolveResult, referrer: String) {
             if (!source.handled) return
-            val mergedSources = (result.sources + source.sources).distinctBy { it.url.lowercase() }
+            val mergedSources = (result.sources + source.sources).distinctBy { it.url }
             val mergedVariants = (result.variants + source.variants)
                 .distinctBy { "${it.id}|${it.label}|${it.bandwidth}".lowercase() }
             val mergedAudio = (result.audioTracks + source.audioTracks)
                 .distinctBy { "${it.id}|${it.language}|${it.label}".lowercase() }
-            val mergedTracks = (result.tracks + source.tracks).distinctBy { it.url.lowercase() }
-            val mergedFollowUps = (result.followUpPages + source.followUpPages).distinctBy { it.lowercase() }
+            val mergedTracks = (result.tracks + source.tracks).distinctBy { it.url }
+            val mergedFollowUps = (result.followUpPages + source.followUpPages).distinct()
+            val mediaReferrers = LinkedHashMap(result.mediaReferrers)
+            source.sources.forEach { mediaReferrers.putIfAbsent(it.url, referrer) }
             result = result.copy(
                 handled = true,
                 success = result.success || source.success,
                 title = result.title.ifBlank { source.title },
                 thumbnailUrl = result.thumbnailUrl.ifBlank { source.thumbnailUrl },
-                playerPageUrl = result.playerPageUrl.ifBlank { source.playerPageUrl },
+                playerPageUrl = if (result.sources.isEmpty() && source.sources.isNotEmpty()) referrer
+                    else result.playerPageUrl.ifBlank { source.playerPageUrl },
+                mediaReferrers = mediaReferrers,
                 sources = mergedSources,
                 variants = mergedVariants,
                 audioTracks = mergedAudio,
@@ -100,7 +116,7 @@ object ResolverPipeline {
 
         fun queue(url: String, depth: Int) {
             if (url.isBlank() || depth > limits.maxIframeDepth) return
-            if (seenPages.add(url.lowercase())) pages += url to depth
+            if (seenPages.add(url)) pages += url to depth
         }
 
         fun runStrategies(body: String, url: String, depth: Int) {
@@ -108,7 +124,7 @@ object ResolverPipeline {
                 val engine = RuntimeEngineRegistry.find(strategy) ?: return@forEach
                 val step = engine.resolvePlayback(body, url)
                 if (step.handled) {
-                    merge(step)
+                    merge(step, url)
                     step.followUpPages.forEach { queue(it, depth + 1) }
                 }
             }
@@ -132,14 +148,16 @@ object ResolverPipeline {
             val candidates = result.sources
                 .filter(isCandidate)
                 .map { it.url }
-                .filter { seenManifests.add("$engineId|${it.lowercase()}") }
+                .filter { seenManifests.add("$engineId|$it") }
                 .take(max)
             for (url in candidates) {
-                val body = activeFetcher.fetch(url) ?: continue
-                val step = engine.resolvePlayback(body, url)
+                val doc = activeFetcher.fetchDocument(url) ?: continue
+                val effective = doc.effectiveUrl.ifBlank { url }
+                seenManifests.add("$engineId|${effective}")
+                val step = engine.resolvePlayback(doc.text, effective)
                 if (step.handled) {
                     if (step.errorCode.equals(drmCode, true)) removeSource(url)
-                    merge(step)
+                    merge(step, result.mediaReferrers[url] ?: pageUrl)
                 }
             }
         }
@@ -164,9 +182,11 @@ object ResolverPipeline {
         while (pipelineFetcher != null && pages.isNotEmpty() && followed < limits.maxFollowUpPages) {
             val (url, depth) = pages.removeFirst()
             followed++
-            val body = pipelineFetcher.fetch(url).orEmpty()
-            if (body.isBlank()) continue
-            runStrategies(body, url, depth)
+            val doc = pipelineFetcher.fetchDocument(url) ?: continue
+            if (doc.text.isBlank()) continue
+            val effective = doc.effectiveUrl.ifBlank { url }
+            if (effective != url && !seenPages.add(effective)) continue
+            runStrategies(doc.text, effective, depth)
             expandAdaptive()
         }
 

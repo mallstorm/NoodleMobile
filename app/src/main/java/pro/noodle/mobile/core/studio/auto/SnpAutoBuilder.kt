@@ -16,6 +16,7 @@ import pro.noodle.mobile.core.json.*
 import pro.noodle.mobile.core.network.NetworkPolicy
 import pro.noodle.mobile.core.network.SecureHttpClient
 import pro.noodle.mobile.core.resolver.ResolverFetcher
+import pro.noodle.mobile.core.resolver.ResolverDocument
 import pro.noodle.mobile.core.resolver.ResolverPipeline
 import pro.noodle.mobile.core.resolver.StreamHints
 import pro.noodle.mobile.core.version.BuildIdentity
@@ -52,7 +53,9 @@ data class AutoSearchCandidate(
     val groups: String = "",
 )
 
-data class AutoPlaybackCheck(val pageUrl: String, val ok: Boolean, val sources: Int, val detail: String)
+data class AutoPlaybackCheck(
+    val pageUrl: String, val ok: Boolean, val sources: Int, val detail: String, val externalHost: String = "",
+)
 
 data class AutoBuildResult(
     val success: Boolean,
@@ -170,6 +173,7 @@ class SnpAutoBuilder(private val http: SecureHttpClient = SecureHttpClient()) {
         }.distinctBy { (c, p) -> c.url + "|" + p }.take(MAX_ATTEMPTS)
         val mediaHosts = linkedSetOf<String>()
         val pages = mutableMapOf<String, String>()
+        val watchChecks = linkedMapOf<String, Pair<AutoPlaybackCheck, Set<String>>>()
         var chosen: Triple<AutoSearchCandidate, String, List<EngineSearchItem>>? = null
         var chosenChecks: List<AutoPlaybackCheck> = emptyList()
         var firstTry: Triple<AutoSearchCandidate, String, List<EngineSearchItem>>? = null
@@ -182,13 +186,36 @@ class SnpAutoBuilder(private val http: SecureHttpClient = SecureHttpClient()) {
             step(if (index == 0) "Поиск найден: ${cand.template} • карточек ${found.size}" else "Пробую другой вариант: ${cand.template} • карточек ${found.size}")
             step("Проверяю воспроизведение на карточках…")
             val hosts = linkedSetOf<String>()
-            val checks = spread(found, PLAYBACK_SAMPLES).map { item -> async { verifyPlayback(item.watchPath, siteHosts, hosts) } }.awaitAll()
+            val watchUrls = spread(found, PLAYBACK_SAMPLES).map { it.watchPath }.distinct()
+            val fresh = watchUrls.filterNot(watchChecks::containsKey).map { url ->
+                async {
+                    val seen = linkedSetOf<String>()
+                    verifyPlayback(url, root, seen) to seen
+                }
+            }.awaitAll()
+            fresh.forEach { watchChecks[it.first.pageUrl] = it }
+            val observations = watchUrls.mapNotNull(watchChecks::get)
+            observations.forEach { hosts += it.second }
+            val checks = observations.map { it.first }
             val ok = checks.count { it.ok }
-            step("Видео: открыто $ok из ${checks.size}")
+            step("Кандидаты потоков: $ok из ${checks.size}")
             // Without playback, only accept a fallback that clearly looks like video cards (durations).
             val videoLike = found.count { it.durationText.isNotBlank() } >= maxOf(MIN_CARDS, found.size / 4)
             if (firstTry == null && videoLike) { firstTry = Triple(cand, pat, found); firstChecks = checks }
             if (ok > 0) { chosen = Triple(cand, pat, found); chosenChecks = checks; mediaHosts += hosts; break }
+        }
+        val external = StudioWatchRouting.unverifiedHosts(watchChecks.values.map { it.first.ok to it.first.externalHost })
+        if (chosen == null && external.isNotEmpty()) {
+            val label = external.joinToString()
+            step("Карточки перенаправляют на внешних провайдеров: $label")
+            return@coroutineScope AutoBuildResult(
+                false, siteName = siteName, baseUrl = base, candidates = probes, log = log,
+                searchTemplate = ranked.first().template, searchUrl = ranked.first().url,
+                samples = firstTry?.third.orEmpty(), playback = watchChecks.values.map { it.first },
+                errorCode = StudioWatchRouting.EXTERNAL_PROVIDER_REQUIRED,
+                message = "Поиск нашёл карточки, но их страницы открывают внешних провайдеров ($label). " +
+                    "Поток не подтверждён. Проверьте источник по прямой поддерживаемой странице провайдера.",
+            )
         }
         val pick = chosen ?: firstTry ?: return@coroutineScope AutoBuildResult(
             false, siteName = siteName, baseUrl = base, candidates = probes, log = log, errorCode = "AUTO_NO_VIDEO_CARDS",
@@ -346,25 +373,31 @@ class SnpAutoBuilder(private val http: SecureHttpClient = SecureHttpClient()) {
         return ""
     }
 
-    private suspend fun verifyPlayback(pageUrl: String, hosts: Set<String>, mediaHosts: MutableSet<String>): AutoPlaybackCheck {
+    private suspend fun verifyPlayback(pageUrl: String, siteRoot: String, mediaHosts: MutableSet<String>): AutoPlaybackCheck {
         val page = withTimeoutOrNull(VIEW_TIMEOUT_MS) { http.fetchText(pageUrl, NetworkPolicy(emptyList(), allowCookies = true, maxResponseBytes = VIEW_MAX_BYTES, maxRedirects = 5), SOURCE_KEY) }
             ?: return AutoPlaybackCheck(pageUrl, false, 0, "timeout")
-        if (!page.success) return AutoPlaybackCheck(pageUrl, false, 0, "${page.errorCode} ${page.errorMessage}".trim())
+        val external = StudioWatchRouting.externalHost(siteRoot, pageUrl, page.finalUrl)
+        val route = if (external.isBlank()) "" else " • внешний хост: $external"
+        if (!page.success) return AutoPlaybackCheck(pageUrl, false, 0, "${page.errorCode} ${page.errorMessage}".trim() + route, external)
         val seen = mutableSetOf<String>()
-        val fetcher = ResolverFetcher { url ->
+        val fetcher = ResolverFetcher.withEffectiveUrl { url ->
             hostOf(url).takeIf { it.isNotBlank() }?.let { synchronized(seen) { seen += it } }
-            http.fetchTextBlocking(url, NetworkPolicy(emptyList(), allowCookies = true, maxResponseBytes = VIEW_MAX_BYTES, maxRedirects = 5), SOURCE_KEY).takeIf { it.success }?.text
+            http.fetchTextBlocking(url, NetworkPolicy(emptyList(), allowCookies = true, maxResponseBytes = VIEW_MAX_BYTES, maxRedirects = 5), SOURCE_KEY).takeIf { it.success }?.let {
+                val effective = it.finalUrl.ifBlank { url }
+                hostOf(effective).takeIf(String::isNotBlank)?.let { host -> seen += host }
+                ResolverDocument(it.text, effective)
+            }
         }
         val resolved = runCatching { ResolverPipeline.resolve(page.text, page.finalUrl.ifBlank { pageUrl }, ENGINE, VIEW_STRATEGIES, fetcher) }.getOrNull()
-            ?: return AutoPlaybackCheck(pageUrl, false, 0, "resolver_crash")
+            ?: return AutoPlaybackCheck(pageUrl, false, 0, "resolver_crash" + route, external)
         val media = resolved.sources.filter { it.url.startsWith("https://", true) && !EngineParsing.isPreviewClip(it.url) }
         synchronized(mediaHosts) {
             seen.forEach { mediaHosts += it }
             media.forEach { s -> hostOf(s.url).takeIf { it.isNotBlank() }?.let { mediaHosts += it } }
             resolved.tracks.forEach { t -> hostOf(t.url).takeIf { it.isNotBlank() }?.let { mediaHosts += it } }
         }
-        return if (media.isNotEmpty()) AutoPlaybackCheck(pageUrl, true, media.size, media.first().let { "${it.protocol} ${it.label}" })
-        else AutoPlaybackCheck(pageUrl, false, 0, resolved.errorCode.ifBlank { "MEDIA_NOT_FOUND" })
+        return if (media.isNotEmpty()) AutoPlaybackCheck(pageUrl, true, media.size, media.first().let { "${it.protocol} ${it.label}" } + route, external)
+        else AutoPlaybackCheck(pageUrl, false, 0, resolved.errorCode.ifBlank { "MEDIA_NOT_FOUND" } + route, external)
     }
 
     // ---------------------------------------------------------------- site-declared search routes

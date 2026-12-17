@@ -136,7 +136,7 @@ class BundledSearchRepository(
         val allParts = parts + portalDeferred.awaitAll()
         SearchBatch(
             allParts.flatMap { it.first }
-                .distinctBy { "${it.sourceBaseUrl}|${it.remoteId}|${it.watchUrl}".lowercase() },
+                .distinctBy(VideoCardIdentity::displayKey),
             allParts.mapNotNull { it.second },
         )
     }
@@ -217,8 +217,9 @@ class BundledSearchRepository(
             if (url.equals(watch, true)) return@mapNotNull null
             val thumb = normalizeAllowed(card.thumbnailUrl, adapter, allowBlank = true, baseUrl = finalBase).orEmpty()
             val remote = card.remoteId.ifBlank { url }
+            val stableId = VideoCardIdentity.storageId(adapter.id, card.remoteId, url)
             VideoItem(
-                id = adapter.id + "|" + remote,
+                id = stableId,
                 remoteId = card.remoteId,
                 watchUrl = url,
                 title = card.title.ifBlank { remote.substringAfterLast('/') },
@@ -229,9 +230,9 @@ class BundledSearchRepository(
                 sourceBaseUrl = adapter.baseUrl,
                 sourceEngine = adapter.engine,
                 playerPageUrl = url,
-                favoriteKey = adapter.id + "|" + remote,
+                favoriteKey = stableId,
             )
-        }.distinctBy { it.watchUrl.lowercase() }.let { ServiceCardFilter.filterBatch(it) }.take(maximum)
+        }.distinctBy(VideoCardIdentity::displayKey).let { ServiceCardFilter.filterBatch(it) }.take(maximum)
         return SearchBatch(items, emptyList())
     }
 
@@ -325,10 +326,12 @@ class BundledSearchRepository(
         val engine = RuntimeEngineRegistry.find(a.engine)
             ?: return emptyList<VideoItem>() to SourceSearchError(a.id, pro.noodle.mobile.core.source.SourceNames.short(a.name, a.baseUrl), "ENGINE_NOT_IMPLEMENTED", "Runtime engine ${a.engine} отсутствует.")
         val req = a.searchRequest(q, page, max)
-        val candidates = searchCandidates(SearchUrls.candidates(engine, req), a.baseUrl, q, page, legacyFallbacks = a.engine != "auto_catalog")
+        val primary = SearchUrls.candidates(engine, req)
+        val candidates = searchCandidates(primary, a.baseUrl, q, page, legacyFallbacks = engine.id != "auto_catalog")
         if (candidates.isEmpty()) return emptyList<VideoItem>() to SourceSearchError(a.id, pro.noodle.mobile.core.source.SourceNames.short(a.name, a.baseUrl), "SEARCH_URL_EMPTY", "Engine не сформировал search URL.")
         var lastError: SourceSearchError? = null
         var hadSuccessfulResponse = false
+        var sawUnmatchedCards = false
         var pastLastPage = false
         for (url in candidates) {
             val started = System.currentTimeMillis()
@@ -348,13 +351,17 @@ class BundledSearchRepository(
             }
             hadSuccessfulResponse = true
             val finalBase = originOf(net.finalUrl, a.baseUrl)
-            val parseReq = req.copy(baseUrl = finalBase)
-            val parsed = CardEnricher.enrich(engine.parseSearch(net.text, parseReq), net.text, net.finalUrl.ifBlank { url }, a)
-            val items = parsed.mapNotNull { p ->
+            val responseUrl = net.finalUrl.ifBlank { url }
+            val weakSearch = engine.id == "auto_catalog" || url !in primary ||
+                !SearchRelevance.urlHasQuery(url, q) || !SearchRelevance.urlHasQuery(responseUrl, q)
+            val parseReq = req.copy(baseUrl = finalBase, maxItems = if (weakSearch) max.coerceIn(1, 40) * 3 else max)
+            val parsed = CardEnricher.enrich(engine.parseSearch(net.text, parseReq), net.text, responseUrl, a)
+            val valid = parsed.mapNotNull { p ->
                 val watch = normalizeAllowed(p.watchPath, a, baseUrl = finalBase) ?: return@mapNotNull null
                 val thumb = normalizeAllowed(p.thumbnailUrl, a, allowBlank = true, baseUrl = finalBase).orEmpty()
+                val stableId = VideoCardIdentity.storageId(a.id, p.remoteId, watch)
                 VideoItem(
-                    id = "${a.id}|${p.remoteId.ifBlank { watch }}",
+                    id = stableId,
                     remoteId = p.remoteId,
                     watchUrl = watch,
                     title = p.title.ifBlank { p.remoteId.ifBlank { "Без названия" } },
@@ -365,9 +372,12 @@ class BundledSearchRepository(
                     sourceBaseUrl = a.baseUrl,
                     sourceEngine = a.engine,
                     playerPageUrl = watch,
-                    favoriteKey = "${a.id}|${p.remoteId.ifBlank { watch }}",
+                    favoriteKey = stableId,
                 )
-            }.distinctBy { it.watchUrl.lowercase() }.let { ServiceCardFilter.filterBatch(it) }.take(max.coerceAtLeast(1))
+            }.distinctBy(VideoCardIdentity::displayKey).let { ServiceCardFilter.filterBatch(it) }
+            val items = (if (weakSearch) valid.filter { SearchRelevance.matches(q, it.title, it.watchUrl) } else valid)
+                .take(max.coerceAtLeast(1))
+            if (weakSearch && valid.isNotEmpty() && items.isEmpty()) sawUnmatchedCards = true
             diagnostics.recordSearch(a.id, a.engine, net.finalUrl.ifBlank { url }, net.statusCode, elapsed, items.size)
             if (items.isNotEmpty()) return items to null
         }
@@ -385,6 +395,7 @@ class BundledSearchRepository(
                 }
             }
         }
+        if (sawUnmatchedCards) return emptyList<VideoItem>() to null
         if (hadSuccessfulResponse) return emptyList<VideoItem>() to SourceSearchError(a.id, pro.noodle.mobile.core.source.SourceNames.short(a.name, a.baseUrl), "SEARCH_PARSED_ZERO", "Источник ответил, но текущий SNP не распознал ни одной видеокарточки.")
         return emptyList<VideoItem>() to (lastError ?: SourceSearchError(a.id, pro.noodle.mobile.core.source.SourceNames.short(a.name, a.baseUrl), "SEARCH_FAILED", "Не удалось получить результаты поиска."))
     }

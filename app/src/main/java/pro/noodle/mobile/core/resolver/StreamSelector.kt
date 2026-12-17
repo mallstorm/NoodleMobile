@@ -298,7 +298,11 @@ data class StreamSelection(
  * Probes candidates (bounded, parallel), ranks them, mines deeper when only previews were found,
  * and drops confirmed previews once a real stream exists.
  */
-class StreamSelector(private val client: OkHttpClient, private val referer: String) {
+class StreamSelector(
+    private val client: OkHttpClient,
+    private val referer: String,
+    private val referrers: Map<String, String> = emptyMap(),
+) {
     private val probe = StreamProbe(client, referer)
 
     suspend fun select(
@@ -427,7 +431,7 @@ class StreamSelector(private val client: OkHttpClient, private val referer: Stri
         val ch = kotlinx.coroutines.channels.Channel<Pair<String, StreamFacts>>(todo.size)
         try {
             todo.forEach { s ->
-                scope.launch { ch.trySend(gate.withPermit { s.url to (withTimeoutOrNull(PROBE_TIMEOUT_MS) { probe.probe(s) } ?: StreamFacts(s.url, note = "timeout")) }) }
+                scope.launch { ch.trySend(gate.withPermit { s.url to (withTimeoutOrNull(PROBE_TIMEOUT_MS) { (referrers[s.url]?.let { StreamProbe(client, it) } ?: probe).probe(s) } ?: StreamFacts(s.url, note = "timeout")) }) }
             }
             var got = 0
             while (got < todo.size) {

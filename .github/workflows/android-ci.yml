@@ -3,7 +3,7 @@ name: Noodle Mobile Android CI
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, "fix/0.34.3-player-search" ]
     paths:
       - "app/**"
       - "tools/**"
@@ -108,7 +108,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: NoodleMobile-0.34.2-SNP-Studio-debug-API37
+          name: NoodleMobile-0.34.3-SNP-Studio-debug-API37
           if-no-files-found: error
           retention-days: 30
           path: |
@@ -118,11 +118,11 @@ jobs:
             build-certification/SHA256.txt
 
       - name: Assemble unsigned release APK
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/fix/0.34.3-player-search'))
         run: ./gradlew --no-daemon :app:assembleRelease
 
       - name: Sign and verify release using Actions Secrets
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/fix/0.34.3-player-search'))
         env:
           NOODLE_KEYSTORE_B64: ${{ secrets.NOODLE_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 || secrets.SIGNING_KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 || secrets.ANDROID_SIGNING_KEY || secrets.SIGNING_KEY }}
           NOODLE_STORE_PASSWORD: ${{ secrets.NOODLE_KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
@@ -131,10 +131,19 @@ jobs:
         run: bash tools/sign-release-apk.sh
 
       - name: Upload verified signed ARM64 APK
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/fix/0.34.3-player-search'))
         uses: actions/upload-artifact@v7
         with:
-          name: NoodleMobile-0.34.2-SNP-Studio-signed-arm64
+          name: NoodleMobile-0.34.3-SNP-Studio-signed-arm64
           if-no-files-found: error
           retention-days: 30
           path: build-certification/signed-release/
+
+      - name: Save R8 mapping for crash diagnosis
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref == 'refs/heads/fix/0.34.3-player-search'))
+        uses: actions/upload-artifact@v7
+        with:
+          name: NoodleMobile-0.34.3-R8-mapping
+          if-no-files-found: error
+          retention-days: 30
+          path: app/build/outputs/mapping/release/mapping.txt

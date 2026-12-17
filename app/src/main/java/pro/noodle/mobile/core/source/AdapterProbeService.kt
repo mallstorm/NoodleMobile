@@ -191,13 +191,8 @@ class AdapterProbeService(
                 continue
             }
             val media3 = probeMedia3Ready(session)
-            // A slow link/VPN can time out Media3 even though the stream was measured as the full
-            // video (duration matches the card). That is not a broken adapter.
-            if (!media3.success && media3.errorCode.endsWith("READY_TIMEOUT") && session.streamVerdict == "full") {
-                evidence += "$head\n$streamLine\n   ✔ Media3: медленно (таймаут), но поток измерен как полный"
-                readyCount++
-                continue
-            }
+            // A measured stream is useful evidence, but timeout is not a playback proof.
+            // Keep the measurement in streamLine without promoting it to player readiness.
             if (!media3.success) {
                 if (media3.errorCode.endsWith("PREVIEW_ONLY")) previewCount++
                 evidence += "$head\n$streamLine\n   ✘ Media3: ${media3.errorCode} ${media3.message.take(200)}"

@@ -51,6 +51,7 @@ data class EngineResolveResult(
     val followUpPages: List<String> = emptyList(),
     val errorCode: String = "",
     val errorMessage: String = "",
+    val mediaReferrers: Map<String, String> = emptyMap(),
 )
 
 interface SourceEngine {

@@ -17,6 +17,7 @@ import pro.noodle.mobile.core.network.SecureHttpClient
 import pro.noodle.mobile.core.resolver.DeepMediaMiner
 import pro.noodle.mobile.core.resolver.DurationText
 import pro.noodle.mobile.core.resolver.ResolverFetcher
+import pro.noodle.mobile.core.resolver.ResolverDocument
 import pro.noodle.mobile.core.resolver.ResolverPipeline
 import pro.noodle.mobile.core.resolver.StreamFacts
 import pro.noodle.mobile.core.resolver.StreamHints
@@ -125,9 +126,14 @@ class StreamLearner(private val http: SecureHttpClient, private val strategies: 
         if (!page.success) return null
         val pageUrl = page.finalUrl.ifBlank { item.watchPath }
         val fetched = mutableListOf<Pair<String, String>>()
-        val fetcher = ResolverFetcher { u ->
-            http.fetchTextBlocking(u, policy, sourceKey).takeIf { it.success }?.text?.also { body ->
-                synchronized(fetched) { if (fetched.size < 4 && !u.contains(".m3u8", true) && !u.contains(".mpd", true)) fetched += u to body }
+        val fetcher = ResolverFetcher.withEffectiveUrl { u ->
+            http.fetchTextBlocking(u, policy, sourceKey).takeIf { it.success }?.let { response ->
+                val effective = response.finalUrl.ifBlank { u }
+                synchronized(fetched) {
+                    if (fetched.size < 4 && !effective.contains(".m3u8", true) && !effective.contains(".mpd", true))
+                        fetched += effective to response.text
+                }
+                ResolverDocument(response.text, effective)
             }
         }
         val resolved = runCatching { ResolverPipeline.resolve(page.text, pageUrl, engine, strategies, fetcher) }.getOrNull()

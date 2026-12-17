@@ -61,6 +61,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var generation = 0L
+    private var submittedQuery = ""
     /** Все найденные ролики без склейки: ранжирование и склейка дублей пересчитываются из них при каждой догрузке. */
     private var rawItems: List<VideoItem> = emptyList()
     private var alternates: Map<String, List<VideoItem>> = emptyMap()
@@ -152,6 +153,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     fun search() {
         val q = _state.value.query.trim()
         if (q.isBlank()) return
+        submittedQuery = q
         generation++
         val g = generation
         searchJob?.cancel()
@@ -216,7 +218,8 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadMore() {
         val snapshot = _state.value
-        val q = snapshot.query.trim()
+        val q = submittedQuery
+        if (snapshot.query.trim() != q) return
         val now = SystemClock.elapsedRealtime()
         if (
             q.isBlank() || snapshot.loading || snapshot.loadingMore || !snapshot.hasMore || snapshot.items.isEmpty() ||

@@ -276,13 +276,13 @@ private fun StudioAutoResultCard(state: SourceToolsUiState, onInstall: () -> Uni
                 state.autoInstalled -> Text("Сайт уже участвует в общем поиске. Его можно отключить в списке источников.", style = MaterialTheme.typography.bodySmall)
                 ok -> Button(onClick = onInstall, enabled = !state.autoBusy, modifier = Modifier.fillMaxWidth()) { Text("Добавить сайт в поиск") }
                 else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onAgent, enabled = !state.autoBusy, modifier = Modifier.fillMaxWidth()) {
+                    if (state.autoBlockedUrl != state.studioUrl) Button(onClick = onAgent, enabled = !state.autoBusy, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Outlined.AutoAwesome, null)
                         Spacer(Modifier.width(8.dp))
                         Text("Разобрать ошибку нейросетью")
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.studioJson.isNotBlank()) OutlinedButton(onClick = onInstall, enabled = !state.autoBusy) { Text("Всё равно добавить") }
+                        if (state.autoCandidateJson.isNotBlank() && state.autoCandidateUrl == state.studioUrl && state.autoBlockedUrl != state.studioUrl) OutlinedButton(onClick = onInstall, enabled = !state.autoBusy) { Text("Всё равно добавить") }
                         FilledTonalButton(onClick = onAdvanced) { Text("Расширенный режим") }
                     }
                 }

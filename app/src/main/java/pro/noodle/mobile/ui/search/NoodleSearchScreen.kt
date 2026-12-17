@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import pro.noodle.mobile.core.model.VideoItem
+import pro.noodle.mobile.core.search.VideoCardIdentity
 import pro.noodle.mobile.core.version.BuildIdentity
 import pro.noodle.mobile.ui.player.PlayerScreen
 
@@ -102,7 +103,7 @@ fun NoodleSearchScreen(
     val visibleItems = remember(state.items, sourceFilter, durationFilter, sort) {
         val filtered = state.items.filter { item ->
             (sourceFilter == null || item.sourceName == sourceFilter) && matchesDuration(item.duration, durationFilter)
-        }
+        }.distinctBy(VideoCardIdentity::displayKey)
         when (sort) {
             ResultSort.SOURCE_ORDER -> filtered
             ResultSort.VIEWS -> filtered.sortedByDescending { parseViewsScore(it.views) }
@@ -257,7 +258,7 @@ fun NoodleSearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 10.dp),
                 verticalArrangement = Arrangement.spacedBy(if (landscape) 8.dp else 11.dp),
             ) {
-                items(visibleItems, key = { it.id }) { video ->
+                items(visibleItems, key = VideoCardIdentity::displayKey) { video ->
                     SearchGridCard(video, vm)
                 }
                 if (state.loadingMore) {
@@ -275,7 +276,7 @@ fun NoodleSearchScreen(
                 contentPadding = PaddingValues(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                items(visibleItems.size, key = { visibleItems[it].id }) { index ->
+                items(visibleItems.size, key = { VideoCardIdentity.displayKey(visibleItems[it]) }) { index ->
                     SearchListCard(visibleItems[index], vm)
                 }
                 if (state.loadingMore) {

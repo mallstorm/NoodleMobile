@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import pro.noodle.mobile.core.newvideos.NewEntry
+import pro.noodle.mobile.core.search.VideoCardIdentity
 import java.util.Date
 
 /** Лента «Новое»: ролики, которые приложение обнаружило на источниках за выбранное окно (2–46 ч). */
@@ -91,6 +92,7 @@ fun NewVideosScreen(newVm: NewVideosViewModel, searchVm: SearchViewModel, onClos
                 if (unviewed > 0) TextButton(onClick = newVm::markAllViewed) { Text("Всё просмотрено") }
             }
             val shownItems = st.items.filter { !st.onlyUnviewed || it.video.id !in st.viewed }
+                .distinctBy { VideoCardIdentity.displayKey(it.video) }
             val open: (NewEntry) -> Unit = { e -> tapped = true; searchVm.clearMessage(); newVm.markViewed(e.video); searchVm.open(e.video) }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (st.grouped) {
@@ -108,10 +110,10 @@ fun NewVideosScreen(newVm: NewVideosViewModel, searchVm: SearchViewModel, onClos
                                 }
                             }
                         }
-                        items(list, key = { it.video.id + it.seenAtMs }) { e -> NewVideoRow(e, searchVm, e.video.id in st.viewed, open) }
+                        items(list, key = { VideoCardIdentity.displayKey(it.video) }) { e -> NewVideoRow(e, searchVm, e.video.id in st.viewed, open) }
                     }
                 } else {
-                    items(shownItems, key = { it.video.id + it.seenAtMs }) { e -> NewVideoRow(e, searchVm, e.video.id in st.viewed, open) }
+                    items(shownItems, key = { VideoCardIdentity.displayKey(it.video) }) { e -> NewVideoRow(e, searchVm, e.video.id in st.viewed, open) }
                 }
             }
         }

@@ -11,6 +11,7 @@ import pro.noodle.mobile.core.model.VideoItem
 import pro.noodle.mobile.core.network.NetworkPolicy
 import pro.noodle.mobile.core.network.SecureHttpClient
 import pro.noodle.mobile.core.resolver.ResolverFetcher
+import pro.noodle.mobile.core.resolver.ResolverDocument
 import pro.noodle.mobile.core.resolver.DeepMediaMiner
 import pro.noodle.mobile.core.resolver.DurationText
 import pro.noodle.mobile.core.resolver.ResolverPipeline
@@ -109,9 +110,14 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         }
 
         val fetchedPages = mutableListOf<Pair<String, String>>()
-        val fetcher = ResolverFetcher { url ->
-            fetchResolverText(url, adapter, discoveredHosts)?.also { body ->
-                synchronized(fetchedPages) { if (fetchedPages.size < 4 && !url.contains(".m3u8", true) && !url.contains(".mpd", true)) fetchedPages += url to body }
+        val fetcher = ResolverFetcher.withEffectiveUrl { url ->
+            fetchResolverText(url, adapter, discoveredHosts)?.let { response ->
+                val effective = response.finalUrl.ifBlank { url }
+                synchronized(fetchedPages) {
+                    if (fetchedPages.size < 4 && !effective.contains(".m3u8", true) && !effective.contains(".mpd", true))
+                        fetchedPages += effective to response.text
+                }
+                ResolverDocument(response.text, effective)
             }
         }
         var resolved = ResolverPipeline.resolve(initialText, initialUrl, adapter.engine, adapter.viewStrategies, fetcher)
@@ -139,7 +145,7 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
             }
         }
 
-        if (safeSources.isEmpty()) {
+        if (safeSources.isEmpty() && !resolved.errorCode.endsWith("_DRM_UNSUPPORTED")) {
             // Standard engines found nothing: dig through JSON blobs, escaped strings and atob() payloads.
             val mined = DeepMediaMiner.mine(if (webHtml.isBlank() || webHtml == initialText) initialText else initialText + "\n" + webHtml, initialUrl, adapter.streamExtract).filter { admitMediaSource(it, adapter, discoveredHosts) }
             if (mined.isNotEmpty()) {
@@ -179,13 +185,16 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         val rejectRule = listOf(adapter.streamReject, userReject).filter { it.isNotBlank() }.joinToString("|")
         val hints = StreamHints(adapter.streamPrefer, rejectRule, adapter.streamMinSeconds, adapter.streamExtract)
         val pageBodies = buildList { add(initialUrl to initialText); synchronized(fetchedPages) { addAll(fetchedPages) } }
-        var referer = resolved.playerPageUrl.ifBlank { initialUrl }
-        var selection = selectStreams(safeSources, adapter, referer, expectedSec, hints, pageBodies, exhaustive)
+        val verifiedReferrers = resolved.mediaReferrers.filterValues { isCurrentlyAllowed(it, adapter, discoveredHosts) }
+        var referer = verifiedReferrers[safeSources.first().url] ?: resolved.playerPageUrl.ifBlank { initialUrl }
+        var usedOriginRetry = false
+        var selection = selectStreams(safeSources, adapter, referer, expectedSec, hints, pageBodies, exhaustive, verifiedReferrers)
         if (selection.ranked.isNotEmpty() && selection.ranked.all { it.facts != null && !it.facts.ok && it.facts.status in setOf(401, 403) }) {
             val alt = adapter.baseUrl.trimEnd('/') + "/"
-            if (!alt.equals(referer, true)) {
+            if (hostOf(alt) == hostOf(referer) && verifiedReferrers.values.all { hostOf(it) == hostOf(alt) }
+                && !alt.equals(referer, true)) {
                 val retry = selectStreams(safeSources, adapter, alt, expectedSec, hints, pageBodies, exhaustive)
-                if (retry.ranked.any { it.facts?.ok == true }) { selection = retry; referer = alt }
+                if (retry.ranked.any { it.facts?.ok == true }) { selection = retry; referer = alt; usedOriginRetry = true }
             }
         }
         val rawCandidates = safeSources
@@ -210,6 +219,8 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         }
         val sessionPolicy = policyFor(adapter, discoveredHosts)
         val selected = safeSources.firstOrNull { it.isDefault } ?: safeSources.firstOrNull()
+        if (!usedOriginRetry && selected != null)
+            referer = verifiedReferrers[selected.url] ?: selected.parts.firstOrNull()?.let(verifiedReferrers::get) ?: referer
         diagnostics.recordPlayback(
             adapter.id,
             video.watchUrl,
@@ -224,8 +235,8 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
                 .takeIf { it.isBlank() || isCurrentlyAllowed(it, adapter, discoveredHosts) }
                 .orEmpty()
                 .ifBlank { video.thumbnailUrl },
-            playerPageUrl = resolved.playerPageUrl
-                .takeIf { it.isBlank() || isCurrentlyAllowed(it, adapter, discoveredHosts) }
+            playerPageUrl = referer
+                .takeIf { isCurrentlyAllowed(it, adapter, discoveredHosts) }
                 .orEmpty()
                 .ifBlank { video.watchUrl },
             sources = safeSources,
@@ -244,11 +255,12 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         hints: StreamHints,
         pages: List<Pair<String, String>>,
         exhaustive: Boolean = false,
+        referrers: Map<String, String> = emptyMap(),
     ): StreamSelection {
         // Probing is read-only and public-HTTPS-only (UrlPolicy); candidate CDN hosts are admitted afterwards.
         val client = http.streamingClient(NetworkPolicy(emptyList(), allowCookies = adapter.allowCookies), adapter.id)
         return runCatching {
-            kotlinx.coroutines.withTimeoutOrNull(if (exhaustive) SELECT_TIMEOUT_MS + 20_000L else SELECT_TIMEOUT_MS) { StreamSelector(client, referer).select(sources, expectedSec, hints, pages, exhaustive) }
+            kotlinx.coroutines.withTimeoutOrNull(if (exhaustive) SELECT_TIMEOUT_MS + 20_000L else SELECT_TIMEOUT_MS) { StreamSelector(client, referer, referrers).select(sources, expectedSec, hints, pages, exhaustive) }
         }.getOrNull() ?: StreamSelection(sources, emptyList(), expectedSec, StreamVerdict.UNKNOWN)
     }
 
@@ -271,7 +283,7 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         url: String,
         adapter: AdapterDefinition,
         discoveredHosts: MutableSet<String>,
-    ): String? {
+    ): pro.noodle.mobile.core.network.TextFetchResult? {
         if (!isCurrentlyAllowed(url, adapter, discoveredHosts) &&
             !discoverPublicHttpsHost(url, adapter, discoveredHosts)
         ) return null
@@ -279,7 +291,7 @@ class PlaybackRepository(context: Context, private val http: SecureHttpClient = 
         var attempts = 0
         while (attempts <= MAX_DISCOVERED_HOSTS) {
             val result = http.fetchTextBlocking(url, policyFor(adapter, discoveredHosts), adapter.id)
-            if (result.success) return result.text
+            if (result.success) return result
             if (result.errorCode != "URL_HOST_NOT_ALLOWED") return null
             if (!discoverPublicHttpsHost(result.finalUrl, adapter, discoveredHosts)) return null
             attempts++

@@ -17,6 +17,7 @@ import pro.noodle.mobile.core.catalog.TrustedCatalogKey
 import pro.noodle.mobile.core.catalog.VerifiedCatalog
 import pro.noodle.mobile.core.studio.AdapterStudioService
 import pro.noodle.mobile.core.studio.agent.StudioAiAgent
+import pro.noodle.mobile.core.studio.auto.StudioWatchRouting
 import pro.noodle.mobile.core.studio.StudioAiCandidateRepairService
 import pro.noodle.mobile.core.studio.StudioAiModel
 import pro.noodle.mobile.core.studio.StudioAiProvider
@@ -64,6 +65,9 @@ data class SourceToolsUiState(
     val autoPlaybackReady: Int = 0,
     val autoInstalled: Boolean = false,
     val autoError: String = "",
+    val autoCandidateJson: String = "",
+    val autoCandidateUrl: String = "",
+    val autoBlockedUrl: String = "",
 )
 
 data class StudioSample(val title: String, val thumbnailUrl: String, val duration: String)
@@ -182,7 +186,7 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoUseAi(value: Boolean) = _state.update { it.copy(autoUseAi = value) }
 
     fun resetAuto() = _state.update {
-        it.copy(autoBusy = false, autoStreamInfo = "", autoSteps = emptyList(), autoDone = false, autoHealthy = false, autoSiteName = "", autoAdapterId = "", autoSamples = emptyList(), autoSearchCount = 0, autoPlaybackReady = 0, autoInstalled = false, autoError = "")
+        it.copy(autoBusy = false, autoStreamInfo = "", autoSteps = emptyList(), autoDone = false, autoHealthy = false, autoSiteName = "", autoAdapterId = "", autoSamples = emptyList(), autoSearchCount = 0, autoPlaybackReady = 0, autoInstalled = false, autoError = "", autoCandidateJson = "", autoCandidateUrl = "", autoBlockedUrl = "")
     }
 
     /** One-button flow: discover → learn → live test → (optionally) install and enable. */
@@ -207,6 +211,9 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
                 autoSearchCount = result.searchCount,
                 autoPlaybackReady = result.playbackReady,
                 autoError = if (result.success && result.healthy) "" else result.message.ifBlank { result.errorCode },
+                autoCandidateJson = result.json,
+                autoCandidateUrl = st.studioUrl,
+                autoBlockedUrl = st.studioUrl.takeIf { result.errorCode == StudioWatchRouting.EXTERNAL_PROVIDER_REQUIRED }.orEmpty(),
                 studioJson = result.json.ifBlank { it.studioJson },
                 studioTestStatus = result.testStatus,
                 studioTestDetails = result.testDetails,
@@ -215,7 +222,7 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
         }
         // Локальный разбор не справился: если нейросеть подключена и разрешена галочкой — она подключается сама.
         val after = _state.value
-        if (!result.healthy && after.autoUseAi && after.studioProvider != StudioAiProvider.LOCAL && after.studioConnected && after.studioModel.isNotBlank()) {
+        if (result.errorCode != StudioWatchRouting.EXTERNAL_PROVIDER_REQUIRED && !result.healthy && after.autoUseAi && after.studioProvider != StudioAiProvider.LOCAL && after.studioConnected && after.studioModel.isNotBlank()) {
             _state.update { it.copy(autoSteps = (it.autoSteps + "Локально не вышло — подключаю нейросеть ${after.studioProvider.title}…").takeLast(12)) }
             aiDiagnose()
         }
@@ -225,6 +232,7 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
     fun aiDiagnose() = viewModelScope.launch {
         val st = _state.value
         if (st.autoBusy || st.studioUrl.isBlank()) return@launch
+        if (st.autoBlockedUrl == st.studioUrl) return@launch
         if (st.studioProvider == StudioAiProvider.LOCAL || !st.studioConnected || st.studioModel.isBlank()) {
             _state.update { it.copy(error = "Для разбора нейросетью войдите в Kilo Code или Cline и выберите модель (Расширенный режим).") }
             return@launch
@@ -232,7 +240,7 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(autoBusy = true, autoDone = false, autoHealthy = false, autoSteps = listOf("AI-агент запущен: ${st.studioProvider.title}"), autoError = "", error = "") }
         val r = studioAgent.run(
             provider = st.studioProvider, model = st.studioModel, targetUrl = st.studioUrl, query = st.studioQuery,
-            currentJson = st.studioJson, report = st.studioTestDetails.ifBlank { st.studioMessage },
+            currentJson = if (st.autoCandidateUrl == st.studioUrl) st.autoCandidateJson else st.studioJson, report = st.studioTestDetails.ifBlank { st.studioMessage },
             userTask = st.studioInstruction,
         ) { step -> _state.update { it.copy(autoSteps = (it.autoSteps + step).takeLast(12)) } }
         val counts = Regex("search=(\\d+) • playback=(\\d+)").find(r.testDetails)
@@ -245,6 +253,8 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
                 autoPlaybackReady = counts?.groupValues?.get(2)?.toIntOrNull() ?: it.autoPlaybackReady,
                 autoStreamInfo = "AI: ${r.model} • шагов: ${r.toolCalls}",
                 autoError = if (r.healthy) "" else r.summary,
+                autoCandidateJson = r.json.ifBlank { st.autoCandidateJson.takeIf { st.autoCandidateUrl == st.studioUrl }.orEmpty() },
+                autoCandidateUrl = st.studioUrl,
                 studioJson = r.json.ifBlank { it.studioJson },
                 studioTestStatus = r.testStatus,
                 studioMessage = r.summary,
@@ -254,8 +264,9 @@ class SourceToolsViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun installAuto(onDone: () -> Unit = {}) = viewModelScope.launch {
-        val json = _state.value.studioJson
-        if (json.isBlank()) return@launch
+        val st = _state.value
+        val json = st.autoCandidateJson
+        if (json.isBlank() || st.autoCandidateUrl != st.studioUrl || st.studioUrl == st.autoBlockedUrl) return@launch
         _state.update { it.copy(autoBusy = true) }
         val saved = studio.installAndEnable(json)
         if (saved.success && saved.adapterId.isNotBlank()) runCatching { studioBackup.backup(saved.adapterId) }
