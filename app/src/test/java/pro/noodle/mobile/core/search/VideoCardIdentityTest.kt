@@ -10,7 +10,7 @@ class VideoCardIdentityTest {
     private val shared = "example.com|out1797490680613"
 
     @Test fun repeatedParserIdCanRepresentDifferentCardsWithoutComposeKeyCollision() {
-        val a = VideoItem(id = shared, watchUrl = first)
+        val a = VideoItem(id = shared, watchUrl = first, title = "First fixture")
         val b = a.copy(watchUrl = second)
         val mirrorOfA = a.copy(watchUrl = first.replace("example.com", "EXAMPLE.COM:443") + "#preview")
         assertEquals(2, listOf(a, b, mirrorOfA).distinctBy(VideoCardIdentity::displayKey).size)
