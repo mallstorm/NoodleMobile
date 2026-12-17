@@ -67,6 +67,7 @@ fun NoodleSearchScreen(
     vm: SearchViewModel,
 ) {
     val state by vm.state.collectAsState()
+    val external = androidx.compose.ui.platform.LocalUriHandler.current
     val newVm: NewVideosViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
     val newState by newVm.state.collectAsState()
     var showNew by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
@@ -225,6 +226,16 @@ fun NoodleSearchScreen(
                 color = if (state.message.contains(":")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
+        }
+
+        val vkIssue = state.errors.firstOrNull { it.sourceId == "portal-vk" }
+        if (!state.loading && vkIssue != null && state.query.isNotBlank() &&
+            !state.query.contains("://")) {
+            Text(vkIssue.message, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = {
+                runCatching { external.openUri(pro.noodle.mobile.core.portal.VkVideoProtocol.searchUrl(state.query.trim())) }
+            }) { Text("Искать в VK Видео") }
         }
 
         if (state.items.isEmpty() && !state.loading) {

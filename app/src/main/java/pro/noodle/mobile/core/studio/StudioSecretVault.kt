@@ -11,8 +11,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Keystore-backed storage for Adapter Studio OAuth credentials. */
-internal class StudioSecretVault {
-    private val alias = "noodle_studio_ai_v1"
+internal class StudioSecretVault(private val alias: String = "noodle_studio_ai_v1") {
     private val store: KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(): SecretKey {

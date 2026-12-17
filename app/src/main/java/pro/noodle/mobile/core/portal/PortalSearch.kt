@@ -23,10 +23,11 @@ object PortalPrefs {
 }
 
 /**
- * Поиск по текстовому запросу на видеопорталах. Rutube отдаёт публичный JSON API; VK/OK/Mail.ru — SPA без
+ * Поиск по текстовому запросу на видеопорталах. Rutube отдаёт публичный JSON API; OK/Mail.ru — SPA без
  * публичного API, поэтому страницу поиска открывает скрытый браузер, а карточки берутся из готового DOM.
  */
 class PortalSearch(private val context: Context, private val http: SecureHttpClient) {
+    private val vk = VkVideoSearch(context, http)
     private val web = SandboxedWebExtractor(context.applicationContext)
     private val backoffUntil = ConcurrentHashMap<String, Long>()
 
@@ -35,13 +36,13 @@ class PortalSearch(private val context: Context, private val http: SecureHttpCli
     private fun enc(q: String) = EngineParsing.encodedQuery(q)
 
     private val specs = mapOf(
-        "portal-vk" to Spec({ q -> listOf("https://vkvideo.ru/?q=${enc(q)}") }, """^/(?:video|clip)-?\d+_\d+"""),
         "portal-ok" to Spec({ q -> listOf("https://ok.ru/video/search?st.q=${enc(q)}") }, """^/video/\d{5,}"""),
         "portal-mailru" to Spec({ q -> listOf("https://my.mail.ru/video/search?q=${enc(q)}") }, """/video/.+\d+\.html"""),
     )
 
     suspend fun search(a: AdapterDefinition, q: String, page: Int, max: Int): Pair<List<VideoItem>, SourceSearchError?> {
         fun err(code: String, msg: String) = SourceSearchError(a.id, a.name, code, msg)
+        if (a.id == "portal-vk") return vk.search(a, q, page, max)
         if (a.id == "portal-rutube") return rutube(a, q, page, max)
         val spec = specs[a.id] ?: return emptyList<VideoItem>() to err("PORTAL_UNKNOWN", "Неизвестный портал.")
         if (page >= 0) return emptyList<VideoItem>() to null // бесконечная прокрутка на порталах не поддерживается

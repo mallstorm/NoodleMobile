@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import pro.noodle.mobile.core.selftest.CoreSelfTest
 import pro.noodle.mobile.core.storage.DownloadState
 import pro.noodle.mobile.core.version.BuildIdentity
@@ -710,7 +711,7 @@ private fun PortalToggles() {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Поиск по порталам", fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-        Text("Запрос ищется и на этих видеопорталах. VK, OK и Mail.ru открываются скрытым браузером — это медленнее.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Запрос ищется и на этих видеопорталах. VK использует API после подключения. OK и Mail.ru открываются скрытым браузером.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         pro.noodle.mobile.core.portal.PortalHosts.searchable().forEach { p ->
             var on by remember { mutableStateOf(pro.noodle.mobile.core.portal.PortalPrefs.enabled(ctx, p.id)) }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -722,6 +723,66 @@ private fun PortalToggles() {
                     if (st.isNotBlank()) Text(st, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (p.id == "portal-vk" && on) VkVideoConnectionSettings()
         }
+    }
+}
+
+@Composable
+private fun VkVideoConnectionSettings() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
+    var connected by remember { mutableStateOf(pro.noodle.mobile.core.portal.VkVideoConnection.hasToken(ctx)) }
+    var show by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        TextButton(onClick = { notice = ""; show = true }, enabled = !saving) {
+            Text(if (connected) "Заменить токен VK" else "Подключить VK API")
+        }
+        if (connected) TextButton(enabled = !saving, onClick = {
+            saving = true
+            scope.launch {
+                val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    pro.noodle.mobile.core.portal.VkVideoConnection.clear(ctx)
+                }
+                if (ok) { connected = false; notice = "" } else notice = "Не удалось удалить токен."
+                saving = false
+            }
+        }) { Text("Отключить") }
+    }
+    if (show) {
+        var token by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { if (!saving) show = false },
+            title = { Text("Поиск через VK API") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Нужен пользовательский токен приложения VK с разрешением на поиск видео. Это не пароль. Запросы будут отправляться напрямую в VK.")
+                    OutlinedTextField(value = token, onValueChange = { if (it.length <= 2048) token = it },
+                        enabled = !saving, singleLine = true, label = { Text("Токен VK") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+                    if (notice.isNotBlank()) Text(notice, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !saving && pro.noodle.mobile.core.portal.VkVideoConnection.valid(token.trim()), onClick = {
+                    saving = true
+                    scope.launch {
+                        val raw = token.trim()
+                        val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            pro.noodle.mobile.core.portal.VkVideoConnection.save(ctx, raw)
+                        }
+                        saving = false
+                        if (ok) { token = ""; connected = true; show = false; notice = "Токен сохранён. Доступ проверится при поиске." }
+                        else notice = "Не удалось сохранить токен в защищённом хранилище."
+                    }
+                }) { Text("Сохранить") }
+            },
+            dismissButton = { TextButton(enabled = !saving, onClick = { token = ""; show = false }) { Text("Отмена") } },
+        )
     }
 }

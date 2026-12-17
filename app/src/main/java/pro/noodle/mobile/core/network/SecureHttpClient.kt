@@ -191,11 +191,12 @@ class SecureHttpClient internal constructor(private val baseClient: OkHttpClient
         form: Map<String, String> = emptyMap(),
         rawBody: String = "",
         contentType: String = "",
+        strictOrigin: Boolean = false,
     ): TextFetchResult = withContext(Dispatchers.IO) {
         try {
             val decision = UrlPolicy.evaluateNavigation(url, allowHttp = policy.allowHttp, resolveDns = true)
             if (!decision.allowed) return@withContext TextFetchResult(false, url, errorCode = decision.errorCode, errorMessage = decision.reason)
-            val client = clientFor(policy, sourceKey, followRedirects = true, anyPublicHost = true)
+            val client = clientFor(policy, sourceKey, followRedirects = !strictOrigin, anyPublicHost = !strictOrigin)
             val m = method.uppercase().let { if (it in setOf("GET", "POST", "HEAD")) it else "GET" }
             val b = Request.Builder().url(url)
                 .header("User-Agent", BuildIdentity.USER_AGENT)
