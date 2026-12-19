@@ -9,6 +9,8 @@ import pro.noodle.mobile.core.model.VideoItem
 object VideoCardIdentity {
     private val outbound = Regex("^(?:out|go|redirect|link)(?:[-_0-9].*)?$", RegexOption.IGNORE_CASE)
 
+    private val dottedVideoPath = Regex("""^video\.([A-Za-z0-9]+)$""", RegexOption.IGNORE_CASE)
+
     /** Keep opaque routing values, path case and query order; only strip fragments. */
     fun normalizedWatch(raw: String): String {
         val clean = raw.trim().substringBefore('#')
@@ -27,6 +29,12 @@ object VideoCardIdentity {
         val normalized = normalizedWatch(watchUrl)
         val uri = runCatching { URI(normalized) }.getOrNull()
         val path = uri?.path.orEmpty().trim('/').substringBefore('/')
+        // Some catalogues use /video.<opaque id>/<slug>. The generic parser
+        // reports "video" for all these paths rather than the actual clip ID.
+        val opaqueId = dottedVideoPath.matchEntire(path)?.groupValues?.get(1)
+        if (opaqueId != null && (remoteId.isBlank() || remoteId == "video" || remoteId == "_")) {
+            return "$sourceId|opaque-video|$opaqueId"
+        }
         val routing = outbound.matches(path) && !uri?.rawQuery.isNullOrBlank()
         return if (routing) "$sourceId|route|${sha256(normalized)}"
         else "$sourceId|${remoteId.ifBlank { watchUrl }}"
