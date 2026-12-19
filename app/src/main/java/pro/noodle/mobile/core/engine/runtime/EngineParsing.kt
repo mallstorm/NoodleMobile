@@ -6,6 +6,33 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 object EngineParsing {
+    // HTML5 Cyrillic named references are case-sensitive: &Kcy; and &kcy; differ.
+    private val cyrillicEntities = mapOf(
+        "Acy" to "А", "acy" to "а", "Bcy" to "Б", "bcy" to "б",
+        "Vcy" to "В", "vcy" to "в", "Gcy" to "Г", "gcy" to "г",
+        "Dcy" to "Д", "dcy" to "д", "IEcy" to "Е", "iecy" to "е",
+        "IOcy" to "Ё", "iocy" to "ё", "ZHcy" to "Ж", "zhcy" to "ж",
+        "Zcy" to "З", "zcy" to "з", "Icy" to "И", "icy" to "и",
+        "Jcy" to "Й", "jcy" to "й", "Kcy" to "К", "kcy" to "к",
+        "Lcy" to "Л", "lcy" to "л", "Mcy" to "М", "mcy" to "м",
+        "Ncy" to "Н", "ncy" to "н", "Ocy" to "О", "ocy" to "о",
+        "Pcy" to "П", "pcy" to "п", "Rcy" to "Р", "rcy" to "р",
+        "Scy" to "С", "scy" to "с", "Tcy" to "Т", "tcy" to "т",
+        "Ucy" to "У", "ucy" to "у", "Fcy" to "Ф", "fcy" to "ф",
+        "KHcy" to "Х", "khcy" to "х", "TScy" to "Ц", "tscy" to "ц",
+        "CHcy" to "Ч", "chcy" to "ч", "SHcy" to "Ш", "shcy" to "ш",
+        "SHCHcy" to "Щ", "shchcy" to "щ", "HARDcy" to "Ъ", "hardcy" to "ъ",
+        "Ycy" to "Ы", "ycy" to "ы", "SOFTcy" to "Ь", "softcy" to "ь",
+        "Ecy" to "Э", "ecy" to "э", "YUcy" to "Ю", "yucy" to "ю",
+        "YAcy" to "Я", "yacy" to "я", "DJcy" to "Ђ", "djcy" to "ђ",
+        "GJcy" to "Ѓ", "gjcy" to "ѓ", "Jukcy" to "Є", "jukcy" to "є",
+        "DScy" to "Ѕ", "dscy" to "ѕ", "Iukcy" to "І", "iukcy" to "і",
+        "YIcy" to "Ї", "yicy" to "ї", "Jsercy" to "Ј", "jsercy" to "ј",
+        "LJcy" to "Љ", "ljcy" to "љ", "NJcy" to "Њ", "njcy" to "њ",
+        "TSHcy" to "Ћ", "tshcy" to "ћ", "KJcy" to "Ќ", "kjcy" to "ќ",
+        "Ubrcy" to "Ў", "ubrcy" to "ў", "DZcy" to "Џ", "dzcy" to "џ",
+    )
+
     fun htmlDecode(value: String): String {
         var s = value.replace("\\/", "/")
         val named = mapOf("amp" to "&", "quot" to "\"", "apos" to "'", "lt" to "<", "gt" to ">", "nbsp" to " ")
@@ -14,7 +41,7 @@ object EngineParsing {
             when {
                 token.startsWith("#x", true) -> token.substring(2).toIntOrNull(16)?.let { String(Character.toChars(it)) }
                 token.startsWith("#") -> token.substring(1).toIntOrNull()?.let { String(Character.toChars(it)) }
-                else -> named[token.lowercase()]
+                else -> cyrillicEntities[token] ?: named[token.lowercase()]
             } ?: m.value
         }
         return s.trim()
