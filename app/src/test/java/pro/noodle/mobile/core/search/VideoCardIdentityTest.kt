@@ -25,4 +25,14 @@ class VideoCardIdentityTest {
         assertEquals(first, VideoCardIdentity.normalizedWatch(first + "#preview"))
         assertTrue(VideoCardIdentity.storageId("example.com", "out1797490680613", first).startsWith("example.com|route|"))
     }
+
+    @Test fun dottedVideoPathsDoNotCollapseEvenWithTheSameParserId() {
+        val a = "https://example.com/video.Ab12/_"
+        val b = "https://example.com/video.Ab13/_"
+        val aWithSlug = "https://example.com/video.Ab12/readable-title"
+        fun id(url: String) = VideoCardIdentity.storageId("demo", "video", url)
+        assertNotEquals(id(a), id(b))
+        assertEquals(id(a), id(aWithSlug))
+        assertEquals(id(a), VideoCardIdentity.storageId("demo", "_", a))
+    }
 }
